@@ -5,6 +5,7 @@ vars:
   # Single source of truth for the linter version, shared with CI.
   GOLANGCI_LINT_VERSION:
     sh: tr -d '[:space:]' < .golangci-version
+  FUZZ_TIME: 30s
 
 tasks:
   default:
@@ -32,6 +33,11 @@ tasks:
     cmds:
       - go test -p 4 -race -shuffle=on -covermode=atomic -coverprofile=coverage.out ./...
       - go tool cover -func=coverage.out | tail -1
+
+  fuzz:
+    desc: Run the fuzz targets for a short bounded time each
+    cmds:
+      - go test -run='^$' -fuzz='^FuzzText$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
 
   vet:
     desc: Run go vet for amd64 and arm64, and compile the ruleguard matchers

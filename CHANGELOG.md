@@ -9,5 +9,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Repository scaffold: lint configuration, CI, Taskfile.
+- `fence`: one untrusted-data fence for tool and resource output. A compact `json.Marshal` body, so data cannot forge the closing tag; a one-line note per server; result helpers that emit no `structuredContent`; errors that never carry the data's text; and the server-instructions sentence.
 
 [Unreleased]: https://github.com/tphakala/ruori/commits/main
