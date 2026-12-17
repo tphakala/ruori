@@ -12,7 +12,7 @@ A server that exposes tools to a model should expose only the tools its operator
 
 ## Flow: collect, validate, install
 
-The `Registrar` holds no server. `mcp.ServerOptions` is fixed when the server is created (go-sdk v1.8.0 `mcp/server.go:44`, the `opts` field), so a server's instructions must be known before `mcp.NewServer`, and a server that builds one `*mcp.Server` per HTTP request needs one registrar that serves many servers.
+The `Registrar` holds no server. `mcp.ServerOptions` is fixed when the server is created (go-sdk v1.8.0 `mcp/server.go:46`, the `opts` field), so a server's instructions must be known before `mcp.NewServer`, and a server that builds one `*mcp.Server` per HTTP request needs one registrar that serves many servers.
 
 1. `NewRegistrar(p)` takes the policy by pointer, validates it and copies its slices. `Policy` is 96 bytes, above the 80 bytes the project's linter allows for a value parameter, so `Validate`, `String` and `NewRegistrar` take a `*Policy`, and a nil policy is an error.
 2. `AddTool` (once per tool) runs ruori's checks, derives the tool's schemas through the SDK on a private shadow server and removes the tool from it again, decides whether the tool is exposed, and keeps a copy of the tool and an installer for it when it is.
@@ -33,11 +33,11 @@ s := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instructions})
 r.Install(s)
 ```
 
-`Install` panics, before it adds anything, unless `Finish` returned nil, and when its server is nil. That is a programmer error (an ignored `Finish` error or a wrong call order), so it fails closed and loudly, and it never installs part of the set. A partial install midway is not possible either: each installer repeats a call that already succeeded on the shadow server with the same tool copy.
+`Install` panics, before it adds anything, unless `Finish` returned nil, and when its server is nil. That is a programmer error (an ignored `Finish` error or a wrong call order), so it fails closed and loudly, and it never installs part of the set because of a missing or failed `Finish`. A failure midway is not expected either: each installer repeats a call that already succeeded on the shadow server with the same handler and a copy of the same tool, and `Install` does not catch a panic from the SDK.
 
 ### Why the shadow server
 
-`mcp.AddTool` derives the input and output schema from the handler's types and panics when it cannot (go-sdk v1.8.0 `mcp/server.go:603-609`; the `panic` in `AddTool`). Every tool goes through it on the shadow server at `AddTool`, hidden or not. So a schema panic fires at the registration call site whatever the policy says, and an operator who widens access never meets a startup panic that a narrower policy hid. The shadow server is created on first use and each tool is removed from it at once. The shadow add does not change the stored copy: `AddTool` copies the tool before deriving.
+`mcp.AddTool` derives the input and output schema from the handler's types and panics when it cannot (go-sdk v1.8.0 `mcp/server.go:603-609`; the `panic` in `AddTool`). Every tool goes through it on the shadow server at `AddTool`, hidden or not. So a schema panic fires at the registration call site whatever the policy says, and an operator who widens access never meets a startup panic that a narrower policy hid. The shadow server is created on first use and each tool is removed from it at once. The shadow add does not change the caller's tool, because the SDK copies the tool before it derives (go-sdk v1.8.0 `mcp/server.go:366`).
 
 ### Why no call-time gate
 
@@ -56,7 +56,7 @@ func Custom(name string, base Base) Class
 Why open instead of a closed enum:
 
 - Domain-specific scopes stay out of ruori (`docs/plan.md`, "Not shared"). A closed enum would make ruori own every server's extra scope names and need a release for each.
-- The interface is sealed (`isClass` is unexported), so only `Base` and `Custom` make classes, and there is no global registry: `ParseClass(s, custom...)` takes the server's own vocabulary as arguments.
+- The interface is sealed (`isClass` is unexported), so ordinary implementations stay out, and `Check`, `Policy.Validate` and `ParseClass` reject a type that embeds `Class` to get around that, so only `Base` and `Custom` classes are ever used; there is no global registry: `ParseClass(s, custom...)` takes the server's own vocabulary as arguments.
 - Changing a `uint8` enum into an interface later would break every variable of type `policy.Class`, even though call sites that use the constants would survive.
 
 `Custom` panics on a name outside `[a-z][a-z0-9_-]*`, on a built-in name (`read`, `write`, `delete`) and on an invalid base. Two `Custom` values with the same name and base are equal. `Policy.Validate` rejects two classes with the same name and different bases. `Access` levels are defined over the three bases only, so adding a custom class never changes what an existing level enables.
@@ -71,7 +71,7 @@ Why open instead of a closed enum:
 | `Write` | `ReadOnlyHint` false; `DestructiveHint` any |
 | `Delete` | `ReadOnlyHint` false; `DestructiveHint` set and true |
 
-A nil class, an invalid base and nil annotations are errors. `AddTool` panics on the error.
+A nil class, a class that is neither a `Base` nor made by `Custom`, an invalid base and nil annotations are errors. `AddTool` panics on the error.
 
 ## Presets
 
