@@ -1,6 +1,7 @@
 package mcptest_test
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -191,6 +192,26 @@ func TestLintRules(t *testing.T) {
 			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"space": str("")}) }),
 			[]string{"list_vlans/input-schema"},
 			"space",
+		},
+		{
+			"input property given as a boolean schema has no description",
+			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"flag": true}) }),
+			[]string{"list_vlans/input-schema"},
+			"flag",
+		},
+		{
+			"input schema that cannot be marshaled",
+			mutated(func(c *clean) {
+				c.read.InputSchema = map[string]any{"type": "object", "properties": map[string]any{"x": make(chan int)}}
+			}),
+			[]string{"list_vlans/input-schema"},
+			"cannot read the input schema",
+		},
+		{
+			"input schema that is JSON null counts as missing",
+			mutated(func(c *clean) { c.read.InputSchema = json.RawMessage("null") }),
+			[]string{"list_vlans/input-schema"},
+			"no input schema",
 		},
 		{
 			"undocumented nested input property",
@@ -555,6 +576,19 @@ func TestLintOptions(t *testing.T) {
 					[]string{
 						"Lists some records; use a.list-all for the complete set of records.",
 						"Lists all records; for a filtered subset of the records see a.list.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			nil,
+		},
+		{
+			"RequireSiblingMention counts a mention that ends the description",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; for a filtered subset of the records see a.list",
 					})
 			},
 			[]mcptest.Option{mcptest.RequireSiblingMention()},

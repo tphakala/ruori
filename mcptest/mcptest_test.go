@@ -2,6 +2,7 @@ package mcptest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -181,6 +182,33 @@ func TestConnectClosesBothSessionsOnCleanup(t *testing.T) {
 	}
 	if _, err := cs.ListTools(t.Context(), nil); err == nil {
 		t.Fatal("session still answers after the cleanups ran")
+	}
+}
+
+func TestListToolsStopsTheTestOnAListingError(t *testing.T) {
+	s := serverWith(0, &mcp.Tool{Name: "echo"})
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "tools/list" {
+				return nil, errors.New("listing refused")
+			}
+			return next(ctx, method, req)
+		}
+	})
+	f := &fakeTB{TB: t}
+	t.Cleanup(func() {
+		for _, cleanup := range slices.Backward(f.cleanups) {
+			cleanup()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mcptest.ListTools(f, s)
+	}()
+	<-done
+	if !strings.Contains(f.fatal, "mcptest: list tools") || !strings.Contains(f.fatal, "listing refused") {
+		t.Fatalf("Fatalf message = %q, want the list tools failure with its cause", f.fatal)
 	}
 }
 
