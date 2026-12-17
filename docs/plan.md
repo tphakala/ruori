@@ -25,7 +25,7 @@ One module, `github.com/tphakala/ruori`, with small, independent packages. Consu
 
 ## Packages
 
-1. `policy`. Tool classes (read, write, delete), annotation presets, and a registration-time check that each tool's annotations match its class. A policy made of an access level (`read`, `write`, `full`), named toolsets, and tool allow and deny lists by name. A registrar that wraps `mcp.AddTool`, skips disallowed tools so they never reach `tools/list`, refuses them at call time as a second layer, and reports the registered names so a server can build its instructions and prompt list from what is actually exposed. Each server keeps its own environment variable names and maps them onto the policy, so existing settings keep working.
+1. `policy`. Tool classes (read, write, delete; servers can define further classes on these three bases without changing what an access level enables), annotation presets, and a registration-time check that each tool's annotations match its class. A policy made of an access level (`read`, `write`, `full`), named toolsets, and tool allow and deny lists by name. A registrar that checks every tool at registration, validates the policy against the full set of offered tools, reports the names it will expose before the server is created, and installs only those tools on each server, so disallowed tools never reach `tools/list`. Each server keeps its own environment variable names and maps them onto the policy, so existing settings keep working.
 2. `fence`. One untrusted-data fence: a one-line note, then `<untrusted-data source="NAME">` and `</untrusted-data>`. The body always goes through `json.Marshal` (compact). Raw text is encoded as a JSON string. `json.Marshal` escapes `<` and `>`, so data cannot forge the closing tag, and one escaping rule covers both paths. Do not switch to an encoder with `SetEscapeHTML(false)`. `NAME` is restricted to ASCII letters, digits and hyphens and is checked at construction. A fenced tool returns no `structuredContent` and declares no output schema, so no unfenced copy of the data reaches the client; the result helpers only fit a handler whose output type is `any`, and fence errors never carry the data's text. XML-style tags follow Anthropic's prompt-engineering guidance on separating instructions from variable input (https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices). The package also provides the server-instructions sentence that explains the fence.
 3. `mcptest`. Shared tool-quality assertions over a server's registered tools: explicit annotations, informative descriptions, destructive tools that warn in their description, documented input and output schema fields. Rules on which the servers disagree (title field, a read tool's `DestructiveHint`, description length, schema description depth, sibling references, warning wording) are options; server-specific house rules plug in as custom checks.
 4. `serve`. stdio, streamable HTTP and unix socket runners with `CrossOriginProtection`, health and readiness hooks, timeouts and graceful shutdown.
@@ -43,7 +43,7 @@ Not shared: tool definitions, domain-specific object scopes (spaces, zones, host
 - v0.3.0: `redact`, `doctor`.
 - v0.4.0: `httpretry`.
 
-Each package gets a short design note, reviewed before its code is written. It starts from the best existing implementation among the servers above: centreon-mcp-go's registrar for `policy`, solidserver-mcp's fence for `fence`, taking centreon-mcp-go's choice to emit no `structuredContent`, and solidserver-mcp's unix transport and retry transport for `serve` and `httpretry`.
+Each package gets a short design note, reviewed before its code is written. It starts from the best existing implementation among the servers above: for `policy`, centreon-mcp-go's single registration choke point, combined with panos-mcp-go's registration-time hiding and the access-scope designs in solidserver-mcp#79 and centreon-mcp-go#136; for `fence`, solidserver-mcp's fence, taking centreon-mcp-go's choice to emit no `structuredContent`; and for `serve` and `httpretry`, solidserver-mcp's unix transport and retry transport.
 
 ## Adoption
 
@@ -56,7 +56,7 @@ Each package gets a short design note, reviewed before its code is written. It s
 
 Each package ships with tests that pin its contract:
 
-- `policy`: tools/list contents per access level and toolset, call-time refusal, and a registration-time failure on an annotation and class mismatch.
+- `policy`: tools/list contents per access level and toolset, no tool on a server before the policy is validated, a registration-time panic on an annotation and class mismatch, and an error for unknown names in the configuration.
 - `fence`: a forged closing tag in the data stays inside the fence.
 - `serve`: cross-origin requests are rejected, and readiness reflects the hook.
 - `envconfig`: secrets never appear in errors.
