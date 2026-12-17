@@ -285,7 +285,7 @@ func TestFinishReportsEveryUnknownName(t *testing.T) {
 func TestFinishAcceptsKnownNames(t *testing.T) {
 	t.Parallel()
 	// A toolset that was declared but has no tools is known; a known name in
-	// Allow and Deny of a hidden tool is too.
+	// Deny of a hidden tool is too.
 	r := newRegistrar(t, &policy.Policy{
 		Classes:  policy.AccessRead.Classes(),
 		Toolsets: []string{"empty", "ipam"},
@@ -328,6 +328,9 @@ func TestRegistrarPanics(t *testing.T) {
 			policy.AddTool(r, policy.Read, readTool("a"), h)
 		}, "nil handler"},
 		{"nil class", read, func(r *policy.Registrar) { add(r, nil, readTool("a")) }, "nil class"},
+		{"class that embeds Class", read, func(r *policy.Registrar) {
+			add(r, foreign{Class: policy.Read}, readTool("a"))
+		}, "is not a built-in or Custom class"},
 		{"base zero", read, func(r *policy.Registrar) { add(r, policy.Base(0), readTool("a")) }, "invalid class"},
 		{"nil annotations", read, func(r *policy.Registrar) { add(r, policy.Read, fixtureTool("a", nil)) }, "annotations are nil"},
 		{"read with delete annotations", read, func(r *policy.Registrar) {
@@ -656,5 +659,49 @@ func wantOriginalTool(t *testing.T, got *mcp.Tool) {
 	}
 	if got.Description != "A read tool that the registrar must keep as it was checked." {
 		t.Errorf("Description = %q", got.Description)
+	}
+}
+
+func TestCustomClassIsEnabledByIdentity(t *testing.T) {
+	t.Parallel()
+	// Only operate (on the write base) is listed. A class with the same name on
+	// another base, and a class with another name on the same base, are not.
+	sameNameOtherBase := policy.Custom("operate", policy.Delete)
+	otherNameSameBase := policy.Custom("apply", policy.Write)
+	r := newRegistrar(t, &policy.Policy{Classes: []policy.Class{policy.Read, operate}})
+	c := calls{}
+	for _, d := range []struct {
+		name  string
+		class policy.Class
+		ann   *mcp.ToolAnnotations
+	}{
+		{"op_listed", operate, policy.AnnotateUpdate("t")},
+		{"op_other_base", sameNameOtherBase, policy.AnnotateDelete("t")},
+		{"op_other_name", otherNameSameBase, policy.AnnotateUpdate("t")},
+	} {
+		policy.AddTool(r, d.class, fixtureTool(d.name, d.ann), c.handlerFor(d.name))
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if got, want := r.Exposed(), []string{"op_listed"}; !slices.Equal(got, want) {
+		t.Errorf("Exposed() = %v, want %v", got, want)
+	}
+}
+
+func TestNewRegistrarRejectsForeignClass(t *testing.T) {
+	t.Parallel()
+	// The embedding type is unhashable, so using it as a map key would panic.
+	for name, f := range map[string]foreign{
+		"wrapping a custom class": {Class: operate},
+		"wrapping nothing":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, err := policy.NewRegistrar(&policy.Policy{Classes: []policy.Class{policy.Read, f}})
+			if err == nil || r != nil {
+				t.Errorf("NewRegistrar = %v, %v; want nil and an error", r, err)
+			}
+		})
 	}
 }

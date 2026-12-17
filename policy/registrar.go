@@ -240,8 +240,8 @@ func (r *Registrar) Finish() error {
 
 // Install adds every exposed tool to s. It panics, before it adds anything,
 // when s is nil and unless [Registrar.Finish] has returned nil, so no tool
-// reaches a server before the policy is validated and a server never gets
-// part of the set. It can be called for any number of servers, concurrently.
+// reaches a server before the policy is validated, and a failed or missing
+// Finish leaves nothing on a server. It can be called for any number of servers, concurrently.
 // A tool that is not exposed is on no server, so a client that calls it gets
 // the SDK's unknown-tool error.
 func (r *Registrar) Install(s *mcp.Server) {
