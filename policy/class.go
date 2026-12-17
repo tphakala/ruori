@@ -109,8 +109,17 @@ func validClassName(name string) bool {
 	return true
 }
 
-// valid reports whether c is a usable class: not nil, and with a valid base.
-func valid(c Class) bool { return c != nil && c.Base().valid() }
+// checkClass reports why c is not a usable class: it is nil, or its base is
+// invalid.
+func checkClass(c Class) error {
+	if c == nil {
+		return errors.New("policy: nil class")
+	}
+	if !c.Base().valid() {
+		return fmt.Errorf("policy: invalid class %s", c.Name())
+	}
+	return nil
+}
 
 // ParseClass returns the class named s, ignoring case and surrounding space.
 // It looks among the built-in classes and then among custom, which is the
@@ -123,7 +132,7 @@ func ParseClass(s string, custom ...Class) (Class, error) {
 		}
 	}
 	for _, c := range custom {
-		if valid(c) && name == c.Name() {
+		if checkClass(c) == nil && name == c.Name() {
 			return c, nil
 		}
 	}
@@ -140,11 +149,8 @@ func ParseClass(s string, custom ...Class) (Class, error) {
 // declared by the caller, not inferred from the annotations, so one preset can
 // fit more than one class: [AnnotateUpdate] fits both Write and Delete.
 func Check(c Class, a *mcp.ToolAnnotations) error {
-	if c == nil {
-		return errors.New("policy: nil class")
-	}
-	if !c.Base().valid() {
-		return fmt.Errorf("policy: invalid class %s", c.Name())
+	if err := checkClass(c); err != nil {
+		return err
 	}
 	if a == nil {
 		return fmt.Errorf("policy: class %s: annotations are nil", c.Name())

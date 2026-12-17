@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -37,14 +38,11 @@ func (p *Policy) Validate() error {
 		name  string
 		items []string
 	}{{"toolsets", p.Toolsets}, {"allow", p.Allow}, {"deny", p.Deny}} {
-		if slicesContainEmpty(l.items) {
+		if slices.Contains(l.items, "") {
 			errs = append(errs, fmt.Errorf("policy: empty entry in %s", l.name))
 		}
 	}
-	denied := make(map[string]bool, len(p.Deny))
-	for _, name := range p.Deny {
-		denied[name] = true
-	}
+	denied := setOf(p.Deny)
 	for _, name := range p.Allow {
 		if denied[name] {
 			errs = append(errs, fmt.Errorf("policy: %q is in both allow and deny", name))
@@ -61,28 +59,16 @@ func validateClasses(classes []Class) []error {
 	var errs []error
 	bases := make(map[string]Base, len(classes))
 	for _, c := range classes {
-		switch {
-		case c == nil:
-			errs = append(errs, errors.New("policy: nil class"))
-		case !c.Base().valid():
-			errs = append(errs, fmt.Errorf("policy: invalid class %s", c.Name()))
-		default:
-			if prev, ok := bases[c.Name()]; ok && prev != c.Base() {
-				errs = append(errs, fmt.Errorf("policy: class %s used with bases %s and %s", c.Name(), prev, c.Base()))
-			}
-			bases[c.Name()] = c.Base()
+		if err := checkClass(c); err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		if prev, ok := bases[c.Name()]; ok && prev != c.Base() {
+			errs = append(errs, fmt.Errorf("policy: class %s used with bases %s and %s", c.Name(), prev, c.Base()))
+		}
+		bases[c.Name()] = c.Base()
 	}
 	return errs
-}
-
-func slicesContainEmpty(items []string) bool {
-	for _, s := range items {
-		if s == "" {
-			return true
-		}
-	}
-	return false
 }
 
 // String describes the policy for a startup log, for example
@@ -110,4 +96,13 @@ func listOr(items []string, empty string) string {
 		return empty
 	}
 	return strings.Join(items, ",")
+}
+
+// setOf returns the set of the items.
+func setOf(items []string) map[string]bool {
+	set := make(map[string]bool, len(items))
+	for _, s := range items {
+		set[s] = true
+	}
+	return set
 }
