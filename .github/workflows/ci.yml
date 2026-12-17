@@ -187,4 +187,4 @@ jobs:
       # package's testdata/fuzz directory as a regression seed. Smoke runs, not
       # a substitute for a long local fuzz session.
       - name: Fuzz fence text
-        run: go test -run='^$' -fuzz='^FuzzText$' -fuzztime=20s ./fence
+        run: go test -run='^$' -fuzz='^FuzzText$' -fuzztime=30s -parallel=4 ./fence
