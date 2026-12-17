@@ -33,7 +33,7 @@ The body always comes from `json.Marshal`. Measured on go1.27.5: `json.Marshal` 
 
 Never switch to an encoder with `SetEscapeHTML(false)`: that removes the one rule the whole argument rests on.
 
-`error` values are a special case. `json.Marshal(errors.New("boom"))` gives `{}`, which would drop exactly the text a caller wants fenced (an upstream error message). An `error` value that does not implement `json.Marshaler` is therefore encoded as its `Error()` text, then fenced like any string.
+`error` values are a special case. `json.Marshal(errors.New("boom"))` gives `{}`, which would drop exactly the text a caller wants fenced (an upstream error message). An `error` value that does not implement `json.Marshaler` is therefore encoded as its `Error()` text, then fenced like any string. Only a top-level `error` is converted: an error nested inside a map or slice still marshals as `{}`, so a caller who wants its text passes `err.Error()`.
 
 Invalid UTF-8 in a string becomes U+FFFD, so the body always decodes back to the input except for that replacement.
 
