@@ -174,11 +174,18 @@ func TestConnectClosesBothSessionsOnCleanup(t *testing.T) {
 
 func TestConnectStopsTheTestOnAConnectError(t *testing.T) {
 	f := &fakeTB{TB: t, canceled: true}
-	cs := connectOn(f, serverWith(0, &mcp.Tool{Name: "echo"}))
-	if cs != nil {
-		t.Fatal("Connect returned a session after a connect error")
+	s := serverWith(0, &mcp.Tool{Name: "echo"})
+	connectOn(f, s)
+	if !strings.Contains(f.fatal, "client connect") {
+		t.Fatalf("Fatalf message = %q, want the client connect failure", f.fatal)
 	}
-	if !strings.Contains(f.fatal, "connect") {
-		t.Fatalf("Fatalf message = %q, want it to mention the connect failure", f.fatal)
+	// The server session was already open when the client connect failed, so
+	// its cleanup must be registered, and running it must close the session.
+	if len(f.cleanups) != 1 {
+		t.Fatalf("Connect registered %d cleanups before failing, want 1 (server session)", len(f.cleanups))
+	}
+	f.cleanups[0]()
+	for range s.Sessions() {
+		t.Fatal("server session still open after the cleanup ran")
 	}
 }
