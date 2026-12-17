@@ -1,0 +1,727 @@
+package mcptest_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/mcptest"
+)
+
+func str(description string) map[string]any {
+	m := map[string]any{"type": "string"}
+	if description != "" {
+		m["description"] = description
+	}
+	return m
+}
+
+func obj(props map[string]any) map[string]any {
+	return map[string]any{"type": "object", "properties": props}
+}
+
+// described returns a property schema with a description around m.
+func described(m map[string]any) map[string]any {
+	m["description"] = "A documented property of the record."
+	return m
+}
+
+// clean is a well-formed read, write and delete tool built from literals.
+type clean struct{ read, write, del *mcp.Tool }
+
+func newClean() *clean {
+	return &clean{
+		read: &mcp.Tool{
+			Name:        "list_vlans",
+			Description: "Lists every VLAN in the selected space with its domain, ID and name.",
+			Annotations: &mcp.ToolAnnotations{Title: "List all VLANs", ReadOnlyHint: true, OpenWorldHint: new(true)},
+			InputSchema: obj(map[string]any{"space": str("Space to list VLANs from.")}),
+		},
+		write: &mcp.Tool{
+			Name:        "create_vlan",
+			Description: "Creates a VLAN in the given domain and returns the new VLAN with its ID.",
+			Annotations: &mcp.ToolAnnotations{
+				Title: "Create a VLAN", DestructiveHint: new(false), OpenWorldHint: new(true),
+			},
+			InputSchema: obj(map[string]any{"domain": str("Domain that owns the VLAN.")}),
+		},
+		del: &mcp.Tool{
+			Name:        "delete_vlan",
+			Description: "Deletes a VLAN by ID. This is destructive and cannot be undone.",
+			Annotations: &mcp.ToolAnnotations{
+				Title: "Delete a VLAN", DestructiveHint: new(true), IdempotentHint: true, OpenWorldHint: new(true),
+			},
+			InputSchema: obj(map[string]any{"id": str("ID of the VLAN to delete.")}),
+		},
+	}
+}
+
+func (c *clean) list() []*mcp.Tool { return []*mcp.Tool{c.read, c.write, c.del} }
+
+// mutated returns a tool list builder that applies fn to a fresh clean set.
+func mutated(fn func(c *clean)) func() []*mcp.Tool {
+	return func() []*mcp.Tool {
+		c := newClean()
+		fn(c)
+		return c.list()
+	}
+}
+
+// siblings returns n well-formed read tools; descriptions[i] is the
+// description of the tool named names[i].
+func siblings(names, descriptions []string) []*mcp.Tool {
+	tools := make([]*mcp.Tool, len(names))
+	for i, name := range names {
+		tools[i] = &mcp.Tool{
+			Name:        name,
+			Description: descriptions[i],
+			Annotations: &mcp.ToolAnnotations{Title: "Tool " + name, ReadOnlyHint: true, OpenWorldHint: new(true)},
+			InputSchema: obj(map[string]any{}),
+		}
+	}
+	return tools
+}
+
+// keys returns tool/rule for each finding, in order.
+func keys(findings []mcptest.Finding) []string {
+	out := make([]string, len(findings))
+	for i, f := range findings {
+		out[i] = f.Tool + "/" + f.Rule
+	}
+	return out
+}
+
+func assertKeys(tb testing.TB, findings []mcptest.Finding, want []string) {
+	tb.Helper()
+	if got := keys(findings); !slices.Equal(got, want) {
+		tb.Fatalf("findings = %q, want %q\nfull: %v", got, want, findings)
+	}
+}
+
+func TestLintCleanToolHasNoFindings(t *testing.T) {
+	if got := mcptest.Lint(newClean().list()); len(got) != 0 {
+		t.Fatalf("clean set has findings: %v", got)
+	}
+}
+
+func TestLintRules(t *testing.T) {
+	tests := []struct {
+		name    string
+		tools   func() []*mcp.Tool
+		want    []string
+		wantMsg string // substring of the first finding's message, when set
+	}{
+		{"empty list", func() []*mcp.Tool { return nil }, []string{"/" + mcptest.RuleNoTools}, ""},
+		{
+			"nil annotations",
+			mutated(func(c *clean) { c.read.Annotations = nil }),
+			[]string{"list_vlans/annotations", "list_vlans/title"},
+			"spec defaults",
+		},
+		{
+			"empty title",
+			mutated(func(c *clean) { c.read.Annotations.Title = "" }),
+			[]string{"list_vlans/title"},
+			"",
+		},
+		{
+			"title equal to the spaced name",
+			mutated(func(c *clean) { c.read.Annotations.Title = "List  Vlans" }),
+			[]string{"list_vlans/title"},
+			"",
+		},
+		{
+			"description equal to the name with a period",
+			mutated(func(c *clean) { c.read.Description = "List_VLANs." }),
+			[]string{"list_vlans/description"},
+			"restates",
+		},
+		{
+			"description equal to the title",
+			mutated(func(c *clean) { c.read.Description = "List all VLANs." }),
+			[]string{"list_vlans/description"},
+			"restates",
+		},
+		{
+			"empty description",
+			mutated(func(c *clean) { c.read.Description = "  " }),
+			[]string{"list_vlans/description"},
+			"empty",
+		},
+		{
+			"description of 39 runes",
+			mutated(func(c *clean) { c.read.Description = strings.Repeat("é", 39) }),
+			[]string{"list_vlans/description"},
+			"39",
+		},
+		{
+			"description of 40 runes",
+			mutated(func(c *clean) { c.read.Description = strings.Repeat("é", 40) }),
+			nil, "",
+		},
+		{
+			"nil open world hint",
+			mutated(func(c *clean) { c.read.Annotations.OpenWorldHint = nil }),
+			[]string{"list_vlans/hints"},
+			"OpenWorldHint",
+		},
+		{
+			"write tool with nil destructive hint",
+			mutated(func(c *clean) { c.write.Annotations.DestructiveHint = nil }),
+			[]string{"create_vlan/hints"},
+			"DestructiveHint",
+		},
+		{
+			"read tool with destructive hint true",
+			mutated(func(c *clean) { c.read.Annotations.DestructiveHint = new(true) }),
+			[]string{"list_vlans/hints"},
+			"DestructiveHint",
+		},
+		{
+			"destructive tool without a warning word",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID and returns nothing." }),
+			[]string{"delete_vlan/destructive-warning"},
+			"destructive",
+		},
+		{
+			"undocumented top-level input property",
+			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"space": str("")}) }),
+			[]string{"list_vlans/input-schema"},
+			"space",
+		},
+		{
+			"undocumented nested input property",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{"filter": described(obj(map[string]any{"name": str("")}))})
+			}),
+			[]string{"list_vlans/input-schema"},
+			"filter.name",
+		},
+		{
+			"undocumented property under items",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{
+					"filter": described(map[string]any{"type": "array", "items": obj(map[string]any{"name": str("")})}),
+				})
+			}),
+			[]string{"list_vlans/input-schema"},
+			"filter.items.name",
+		},
+		{
+			"undocumented property under prefixItems",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{
+					"pair": described(map[string]any{
+						"type":        "array",
+						"prefixItems": []any{obj(map[string]any{"name": str("")})},
+					}),
+				})
+			}),
+			[]string{"list_vlans/input-schema"},
+			"pair.prefixItems[0].name",
+		},
+		{
+			"undocumented property under additionalProperties",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{
+					"labels": described(map[string]any{
+						"type":                 "object",
+						"additionalProperties": obj(map[string]any{"label": str("")}),
+					}),
+				})
+			}),
+			[]string{"list_vlans/input-schema"},
+			"labels.additionalProperties.label",
+		},
+		{
+			"root-level items schema",
+			mutated(func(c *clean) {
+				c.read.InputSchema = map[string]any{"type": "array", "items": obj(map[string]any{"name": str("")})}
+			}),
+			[]string{"list_vlans/input-schema"},
+			"items.name",
+		},
+		{
+			"root-level additionalProperties schema",
+			mutated(func(c *clean) {
+				c.read.InputSchema = map[string]any{
+					"type":                 "object",
+					"additionalProperties": obj(map[string]any{"label": str("")}),
+				}
+			}),
+			[]string{"list_vlans/input-schema"},
+			"additionalProperties.label",
+		},
+		{
+			"undocumented top-level output property",
+			mutated(func(c *clean) { c.read.OutputSchema = obj(map[string]any{"count": str("")}) }),
+			[]string{"list_vlans/output-schema"},
+			"count",
+		},
+		{
+			"undocumented nested output property at the default depth",
+			mutated(func(c *clean) {
+				c.read.OutputSchema = obj(map[string]any{"item": described(obj(map[string]any{"x": str("")}))})
+			}),
+			nil, "",
+		},
+		{
+			"enum= in an input property description",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{"space": str("Kind of space, enum=a,b")})
+			}),
+			[]string{"list_vlans/enum-leak"},
+			"input",
+		},
+		{
+			"enum= in an output schema",
+			mutated(func(c *clean) {
+				c.read.OutputSchema = obj(map[string]any{"kind": str("Kind of record, enum=a,b")})
+			}),
+			[]string{"list_vlans/enum-leak"},
+			"output",
+		},
+		{
+			"missing input schema",
+			mutated(func(c *clean) { c.read.InputSchema = nil }),
+			[]string{"list_vlans/input-schema"},
+			"no input schema",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mcptest.Lint(tt.tools())
+			assertKeys(t, got, tt.want)
+			if tt.wantMsg != "" && !strings.Contains(got[0].Message, tt.wantMsg) {
+				t.Fatalf("message %q does not contain %q", got[0].Message, tt.wantMsg)
+			}
+		})
+	}
+}
+
+func TestLintOptions(t *testing.T) {
+	nestedInput := func(c *clean) {
+		c.read.InputSchema = obj(map[string]any{"filter": described(obj(map[string]any{"name": str("")}))})
+	}
+	topOutput := func(c *clean) { c.read.OutputSchema = obj(map[string]any{"count": str("")}) }
+	nestedOutput := func(c *clean) {
+		c.read.OutputSchema = obj(map[string]any{"item": described(obj(map[string]any{"x": str("")}))})
+	}
+	noWarning := func(c *clean) { c.del.Description = "Deletes a VLAN by its ID and returns nothing." }
+	solidserver := mcptest.DestructiveWarning([]string{"destructive"}, []string{"cannot be undone", "permanent"})
+	expected := func() map[string]*mcp.ToolAnnotations {
+		c := newClean()
+		return map[string]*mcp.ToolAnnotations{
+			"list_vlans": c.read.Annotations, "create_vlan": c.write.Annotations, "delete_vlan": c.del.Annotations,
+		}
+	}
+
+	tests := []struct {
+		name  string
+		tools func() []*mcp.Tool
+		opts  []mcptest.Option
+		want  []string
+	}{
+		{
+			"MinDescriptionLength(200)", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.MinDescriptionLength(200)},
+			[]string{"create_vlan/description", "delete_vlan/description", "list_vlans/description"},
+		},
+		{
+			"two-group warning passes with both words", mutated(func(*clean) {}),
+			[]mcptest.Option{solidserver},
+			nil,
+		},
+		{
+			"two-group warning fails with destructive alone",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This is destructive." }),
+			[]mcptest.Option{solidserver},
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"two-group warning passes with destructive and permanent",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. A destructive, permanent change." }),
+			[]mcptest.Option{solidserver},
+			nil,
+		},
+		{"DestructiveWarning() disables the rule", mutated(noWarning), []mcptest.Option{mcptest.DestructiveWarning()}, nil},
+		{
+			"TitleIn(TitleTool) with only the annotation title", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleTool)},
+			[]string{"create_vlan/title", "delete_vlan/title", "list_vlans/title"},
+		},
+		{
+			"TitleIn(TitleAnnotations) with only the tool title",
+			mutated(func(c *clean) { c.read.Title, c.read.Annotations.Title = "List all VLANs", "" }),
+			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleAnnotations)},
+			[]string{"list_vlans/title"},
+		},
+		{
+			"TitleIn(TitleTool) with only the tool title",
+			mutated(func(c *clean) {
+				for _, tool := range c.list() {
+					tool.Title, tool.Annotations.Title = tool.Annotations.Title, ""
+				}
+			}),
+			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleTool)},
+			nil,
+		},
+		{
+			"TitleIn(TitleAnnotations) with nil annotations",
+			mutated(func(c *clean) { c.read.Annotations = nil }),
+			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleAnnotations)},
+			[]string{"list_vlans/annotations", "list_vlans/title"},
+		},
+		{
+			"HintUnset with an explicit false",
+			mutated(func(c *clean) { c.read.Annotations.DestructiveHint = new(false) }),
+			[]mcptest.Option{mcptest.ReadDestructiveHint(mcptest.HintUnset)},
+			[]string{"list_vlans/hints"},
+		},
+		{
+			"HintUnset with an unset hint", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ReadDestructiveHint(mcptest.HintUnset)},
+			nil,
+		},
+		{
+			"HintFalse with nil", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ReadDestructiveHint(mcptest.HintFalse)},
+			[]string{"list_vlans/hints"},
+		},
+		{
+			"HintFalse with an explicit false",
+			mutated(func(c *clean) { c.read.Annotations.DestructiveHint = new(false) }),
+			[]mcptest.Option{mcptest.ReadDestructiveHint(mcptest.HintFalse)},
+			nil,
+		},
+		{
+			"OutputSchema(SchemaRequired)", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.OutputSchema(mcptest.SchemaRequired)},
+			[]string{"create_vlan/output-schema", "delete_vlan/output-schema", "list_vlans/output-schema"},
+		},
+		{
+			"OutputSchema(SchemaForbidden)",
+			mutated(func(c *clean) { c.read.OutputSchema = obj(map[string]any{"count": str("Number of VLANs.")}) }),
+			[]mcptest.Option{mcptest.OutputSchema(mcptest.SchemaForbidden)},
+			[]string{"list_vlans/output-schema"},
+		},
+		{
+			"InputDescriptions(DescriptionsTopLevel) skips a nested property", mutated(nestedInput),
+			[]mcptest.Option{mcptest.InputDescriptions(mcptest.DescriptionsTopLevel)},
+			nil,
+		},
+		{
+			"InputDescriptions(DescriptionsOff) skips a top-level property",
+			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"space": str("")}) }),
+			[]mcptest.Option{mcptest.InputDescriptions(mcptest.DescriptionsOff)},
+			nil,
+		},
+		{
+			"OutputDescriptions(DescriptionsAll) reports a nested property", mutated(nestedOutput),
+			[]mcptest.Option{mcptest.OutputDescriptions(mcptest.DescriptionsAll)},
+			[]string{"list_vlans/output-schema"},
+		},
+		{
+			"OutputDescriptions(DescriptionsOff) skips a top-level property", mutated(topOutput),
+			[]mcptest.Option{mcptest.OutputDescriptions(mcptest.DescriptionsOff)},
+			nil,
+		},
+		{
+			"RequireSiblingMention with no mention", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			[]string{
+				"create_vlan/sibling-mention", "delete_vlan/sibling-mention", "list_vlans/sibling-mention",
+			},
+		},
+		{
+			"RequireSiblingMention with every tool naming a sibling",
+			mutated(func(c *clean) {
+				c.read.Description = "Lists every VLAN in the space; use create_vlan to add one."
+				c.write.Description = "Creates a VLAN in the domain; use delete_vlan to remove one."
+				c.del.Description = "Deletes a VLAN by ID, destructive and cannot be undone; see list_vlans."
+			}),
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			nil,
+		},
+		{
+			"RequireSiblingMention rejects a substring-only mention",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"agy_run", "agy_run_sync"},
+					[]string{
+						"Starts a run in the background; poll with agy_run_sync for the result.",
+						"Like agy_run_sync, starts a run and waits for the result inline.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			[]string{"agy_run_sync/sibling-mention"},
+		},
+		{
+			"RequireSiblingMention counts a mention after an unrelated suffix as no mention",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; not a.list-all-v2 and not a.list-ally, only itself.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			[]string{"a.list-all/sibling-mention"},
+		},
+		{
+			"RequireSiblingMention counts a mention before a sentence-ending period",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; for a filtered subset of the records see a.list.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			nil,
+		},
+		{
+			"RequireSiblingMention rejects a period followed by a name rune",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; for a filtered subset of the records see a.list.x",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			[]string{"a.list-all/sibling-mention"},
+		},
+		{
+			"RequireSiblingMention rejects a name preceded by a name rune",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; for a filtered subset of the records see xa.list for more.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			[]string{"a.list-all/sibling-mention"},
+		},
+		{
+			"RequireSiblingMention counts a mention in parentheses",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; for a filtered subset of the records (a.list) is the better tool.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			nil,
+		},
+		{
+			"RequireSiblingMention skips a single tool",
+			func() []*mcp.Tool { return []*mcp.Tool{newClean().read} },
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			nil,
+		},
+		{
+			"ExpectTools matching the set", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectTools(expected())},
+			nil,
+		},
+		{
+			"ExpectTools with a missing tool", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectTools(func() map[string]*mcp.ToolAnnotations {
+				m := expected()
+				m["restore_vlan"] = m["create_vlan"]
+				return m
+			}())},
+			[]string{"restore_vlan/expected-tools"},
+		},
+		{
+			"ExpectTools with an unexpected tool", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectTools(func() map[string]*mcp.ToolAnnotations {
+				m := expected()
+				delete(m, "delete_vlan")
+				return m
+			}())},
+			[]string{"delete_vlan/expected-tools"},
+		},
+		{
+			"ExpectTools with nil versus false DestructiveHint", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectTools(func() map[string]*mcp.ToolAnnotations {
+				m := expected()
+				m["create_vlan"] = &mcp.ToolAnnotations{OpenWorldHint: new(true)}
+				return m
+			}())},
+			[]string{"create_vlan/expected-tools"},
+		},
+		{
+			"ExpectTools with a nil value checks presence only", mutated(func(c *clean) { c.read.Annotations.IdempotentHint = true }),
+			[]mcptest.Option{mcptest.ExpectTools(map[string]*mcp.ToolAnnotations{
+				"list_vlans": nil, "create_vlan": nil, "delete_vlan": nil,
+			})},
+			nil,
+		},
+		{
+			"Check returning an error", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.Check("house-rule", func(tool *mcp.Tool) error {
+				if tool.Name == "create_vlan" {
+					return errors.New("name breaks the house rule")
+				}
+				return nil
+			})},
+			[]string{"create_vlan/house-rule"},
+		},
+		{
+			"CheckSet enforcing a minimum of three tools",
+			func() []*mcp.Tool { return []*mcp.Tool{newClean().read, newClean().write} },
+			[]mcptest.Option{mcptest.CheckSet("min-tools", func(tools []*mcp.Tool) error {
+				if len(tools) < 3 {
+					return errors.New("want at least 3 tools")
+				}
+				return nil
+			})},
+			[]string{"/min-tools"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertKeys(t, mcptest.Lint(tt.tools(), tt.opts...), tt.want)
+		})
+	}
+}
+
+func TestExpectToolsNamesTheDifferingHint(t *testing.T) {
+	c := newClean()
+	want := map[string]*mcp.ToolAnnotations{
+		"list_vlans":  c.read.Annotations,
+		"create_vlan": {OpenWorldHint: new(true)},
+		"delete_vlan": c.del.Annotations,
+	}
+	got := mcptest.Lint(c.list(), mcptest.ExpectTools(want))
+	if len(got) != 1 || !strings.Contains(got[0].Message, "DestructiveHint") ||
+		!strings.Contains(got[0].Message, "false") || !strings.Contains(got[0].Message, "unset") {
+		t.Fatalf("findings = %v, want one naming DestructiveHint, false and unset", got)
+	}
+}
+
+func TestLintReportsEveryFindingSorted(t *testing.T) {
+	// b_tool has three defects (no title, a short description, an undocumented
+	// property); a_tool has one (no open world hint).
+	build := func() (a, b *mcp.Tool) {
+		a = &mcp.Tool{
+			Name:        "a_tool",
+			Description: "Returns the record for the caller with every field filled in.",
+			Annotations: &mcp.ToolAnnotations{Title: "Record", ReadOnlyHint: true},
+			InputSchema: obj(map[string]any{}),
+		}
+		b = &mcp.Tool{
+			Name:        "b_tool",
+			Description: "Short.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(true)},
+			InputSchema: obj(map[string]any{"x": str("")}),
+		}
+		return a, b
+	}
+	want := []string{"a_tool/hints", "b_tool/description", "b_tool/input-schema", "b_tool/title"}
+
+	a, b := build()
+	forward := mcptest.Lint([]*mcp.Tool{a, b})
+	assertKeys(t, forward, want)
+
+	a, b = build()
+	reverse := mcptest.Lint([]*mcp.Tool{b, a})
+	assertKeys(t, reverse, want)
+	if !slices.Equal(forward, reverse) {
+		t.Fatalf("output depends on tool order:\n%v\n%v", forward, reverse)
+	}
+}
+
+func TestLintSortsMessagesWithinARule(t *testing.T) {
+	c := newClean()
+	c.read.InputSchema = obj(map[string]any{"zeta": str(""), "alpha": str(""), "mid": str("")})
+	got := mcptest.Lint(c.list())
+	if len(got) != 3 {
+		t.Fatalf("findings = %v, want three", got)
+	}
+	for i, name := range []string{"alpha", "mid", "zeta"} {
+		if !strings.Contains(got[i].Message, name) {
+			t.Fatalf("finding %d = %q, want it to name %s", i, got[i].Message, name)
+		}
+	}
+}
+
+func TestFindingString(t *testing.T) {
+	tests := []struct {
+		f    mcptest.Finding
+		want string
+	}{
+		{mcptest.Finding{Tool: "list_vlans", Rule: "title", Message: "no title"}, "list_vlans: title: no title"},
+		{mcptest.Finding{Rule: "no-tools", Message: "no tools listed"}, "no-tools: no tools listed"},
+	}
+	for _, tt := range tests {
+		if got := tt.f.String(); got != tt.want {
+			t.Fatalf("String() = %q, want %q", got, tt.want)
+		}
+	}
+}
+
+func TestDefaultDestructiveWarning(t *testing.T) {
+	want := []string{"destructive", "cannot be undone", "irreversible", "permanent"}
+	got := mcptest.DefaultDestructiveWarning()
+	if len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Fatalf("DefaultDestructiveWarning() = %q, want one group %q", got, want)
+	}
+	got[0][0] = "changed"
+	if again := mcptest.DefaultDestructiveWarning(); !slices.Equal(again[0], want) {
+		t.Fatalf("a caller's edit reached the default: %q", again)
+	}
+	if mcptest.DefaultMinDescriptionLength != 40 {
+		t.Fatalf("DefaultMinDescriptionLength = %d, want 40", mcptest.DefaultMinDescriptionLength)
+	}
+}
+
+func TestDestructiveWarningCopiesGroups(t *testing.T) {
+	group := []string{"destructive"}
+	opt := mcptest.DestructiveWarning(group)
+	group[0] = "zzz"
+	if got := mcptest.Lint(newClean().list(), opt); len(got) != 0 {
+		t.Fatalf("a caller's edit changed the option: %v", got)
+	}
+}
+
+func TestOptionConstructorsPanic(t *testing.T) {
+	noop := func(*mcp.Tool) error { return nil }
+	noopSet := func([]*mcp.Tool) error { return nil }
+	tests := map[string]func(){
+		"MinDescriptionLength negative":  func() { mcptest.MinDescriptionLength(-1) },
+		"DestructiveWarning empty group": func() { mcptest.DestructiveWarning([]string{"a"}, nil) },
+		"DestructiveWarning empty word":  func() { mcptest.DestructiveWarning([]string{""}) },
+		"TitleIn":                        func() { mcptest.TitleIn(mcptest.TitleRule(9)) },
+		"ReadDestructiveHint":            func() { mcptest.ReadDestructiveHint(mcptest.HintRule(9)) },
+		"OutputSchema":                   func() { mcptest.OutputSchema(mcptest.SchemaRule(9)) },
+		"InputDescriptions":              func() { mcptest.InputDescriptions(mcptest.DescriptionDepth(9)) },
+		"OutputDescriptions":             func() { mcptest.OutputDescriptions(mcptest.DescriptionDepth(9)) },
+		"Check empty rule":               func() { mcptest.Check("", noop) },
+		"Check nil func":                 func() { mcptest.Check("r", nil) },
+		"CheckSet empty rule":            func() { mcptest.CheckSet("", noopSet) },
+		"CheckSet nil func":              func() { mcptest.CheckSet("r", nil) },
+	}
+	for name, fn := range tests {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("constructor did not panic")
+				}
+			}()
+			fn()
+		})
+	}
+}
