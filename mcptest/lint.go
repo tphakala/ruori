@@ -95,10 +95,12 @@ func (c *collector) add(rule, format string, args ...any) {
 	c.found = append(c.found, Finding{Tool: c.tool, Rule: rule, Message: fmt.Sprintf(format, args...)})
 }
 
+var separators = strings.NewReplacer("_", " ", "-", " ", ".", " ")
+
 // normalize lowercases s, turns "_", "-" and "." into spaces and collapses
 // whitespace, so "List VLANs." equals "list_vlans".
 func normalize(s string) string {
-	s = strings.NewReplacer("_", " ", "-", " ", ".", " ").Replace(strings.ToLower(s))
+	s = separators.Replace(strings.ToLower(s))
 	return strings.Join(strings.Fields(s), " ")
 }
 
