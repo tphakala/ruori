@@ -6,7 +6,7 @@ ruori is a shared Go library for Model Context Protocol servers built on the off
 
 Several Go MCP servers (solidserver-mcp, centreon-mcp-go, panos-mcp-go, agy-mcp, jev-mcp) each carry their own copy of the same plumbing, and the copies have drifted:
 
-- Access policy. centreon-mcp-go has a `Registrar` keyed on the tool's `ReadOnlyHint` (`MCP_READ_ONLY`). panos-mcp-go has `PANOS_READ_ONLY` and `PANOS_ALLOW_WRITES`. solidserver-mcp calls `CheckReadOnly` inside each mutating handler and still lists write tools in read-only mode. The annotation helpers (`readOnlyTool`, `additiveTool`, `destructiveTool`) are near-identical copies.
+- Access policy. panos-mcp-go enables writes with `PANOS_ALLOW_WRITES` and leaves write tools unregistered otherwise; `PANOS_READ_ONLY` is rejected at startup. centreon-mcp-go has a `Registrar` keyed on the tool's `ReadOnlyHint` (`MCP_READ_ONLY`) that keeps every tool listed and refuses mutating ones at call time. solidserver-mcp calls `CheckReadOnly` inside each mutating handler and still lists write tools in read-only mode. The annotation helpers come in two families: solidserver-mcp's `readOnlyTool`, `additiveTool` and `destructiveTool`, and the `readOnlyTool`, `createTool`, `updateTool` and `deleteTool` set the other servers share, which differ on update and on the read tool's `DestructiveHint`.
 - Untrusted-data fence. solidserver-mcp wraps appliance data in `<untrusted-data source="solidserver">`, while centreon-mcp-go uses `<<<CENTREON_DATA_BEGIN>>>` markers.
 - Transports. stdio and streamable HTTP runners, hand-wired `CrossOriginProtection`, `/health` and `/ready` endpoints, and (in solidserver-mcp only) a unix socket transport.
 - `_FILE` secret loading, log redaction, preflight (doctor) checks, tool-quality tests and an HTTP retry transport, each written per server.
@@ -19,7 +19,7 @@ One module, `github.com/tphakala/ruori`, with small, independent packages. Consu
 
 - License Apache-2.0.
 - `go.mod` names the Go minor only (`go 1.27`) with no `toolchain` line. CI uses `setup-go` with `check-latest: true`. golangci-lint v2.16.0 or newer.
-- Dependencies: the standard library and go-sdk only. Require the lowest go-sdk version the code needs, so consumers on older go-sdk releases can still adopt it.
+- Dependencies: the standard library and go-sdk only. Require the lowest go-sdk version the code needs, so consumers on older go-sdk releases can still adopt it. The floor is go-sdk v1.8.0, the lowest version any consumer runs; every API the v0.1.0 packages use exists there. Dependabot ignores go-sdk so the floor only moves by decision.
 - v0.x: breaking changes are allowed between minor releases and are called out in the release notes.
 
 ## Packages
