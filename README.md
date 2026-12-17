@@ -20,6 +20,41 @@ The project is pre-release. Packages and release targets are listed below; the f
 | `doctor` | Probe runner and generic network probes | v0.3.0 |
 | `httpretry` | Retrying, rate-limited `http.RoundTripper` | v0.4.0 |
 
+## Usage
+
+A server registers every tool through a `policy.Registrar`, which keeps the tools its policy disallows off the server, and returns upstream data through a `fence.Fence`:
+
+```go
+data := fence.MustNew("inventory", "")
+r, err := policy.NewRegistrar(&policy.Policy{Classes: policy.AccessRead.Classes()})
+if err != nil {
+	return err
+}
+policy.AddTool(r, policy.Read, listHostsTool, func(ctx context.Context, _ *mcp.CallToolRequest, in hostsInput) (*mcp.CallToolResult, any, error) {
+	hosts, err := client.Hosts(ctx, in.Space)
+	if err != nil {
+		return data.ErrorResult(err) // the upstream error text stays inside the fence
+	}
+	return data.Result(hosts)
+})
+policy.AddTool(r, policy.Delete, deleteHostTool, deleteHost)
+if err := r.Finish(); err != nil {
+	return err // a typo in the policy's names stops startup
+}
+s := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instructionsFor(r.Exposed()) + " " + data.Instructions()})
+r.Install(s)
+```
+
+At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `ExampleNewRegistrar` in the `policy` package is the runnable version.
+
+A test checks the quality of every tool the server lists:
+
+```go
+func TestToolQuality(t *testing.T) {
+	mcptest.AssertTools(t, newServer(t))
+}
+```
+
 ## Requirements
 
 - Go 1.27.

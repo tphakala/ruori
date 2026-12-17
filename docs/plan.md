@@ -50,7 +50,7 @@ Each package gets a short design note, reviewed before its code is written. It s
 - Every consumer migrates in its own dedicated pull request.
 - solidserver-mcp pilots each release first. Its access-scopes issue (tphakala/solidserver-mcp#79) drives v0.1.0.
 - The other servers (centreon-mcp-go, panos-mcp-go, agy-mcp, jev-mcp) each migrate in one pull request once v0.3.0 has settled the API, plus a small one for `httpretry` where it applies.
-- Adopting `fence` changes the text a model sees from that server. Each migration pull request says so in its description and the server's release notes.
+- Adopting `fence` changes the text a model sees from that server. Each migration pull request says so in its description and the server's release notes, and, for servers that emitted `structuredContent`, that fenced tools no longer do.
 
 ## Verification
 
