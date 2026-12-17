@@ -21,6 +21,20 @@ updates:
           - minor
           - patch
 
+  - package-ecosystem: gomod
+    directory: "/rules"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    groups:
+      go-minor-patch:
+        update-types:
+          - minor
+          - patch
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
