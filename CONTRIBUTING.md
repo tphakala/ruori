@@ -9,15 +9,16 @@ Run the local gate and make sure it is green:
 ```sh
 go build ./...
 GOARCH=amd64 go vet ./... && GOARCH=arm64 go vet ./...
+go vet -tags ruleguard ./rules/
 go test -p 4 -race -shuffle=on -count=1 ./...
 golangci-lint config verify
 golangci-lint run --concurrency 4
-go mod tidy -diff
-(cd rules && go mod tidy -diff)
+go mod tidy -diff && go mod verify
+(cd rules && go mod tidy -diff && go mod verify)
 GOLANGCI_LINT_REQUIRED=1 go test -count=1 ./rules/rulestest/
 ```
 
-`task check` runs the same steps (the ruleguard probe test included), with the limits above already set (`-p 4`, `--concurrency 4`). CI runs them with the same pinned linter version, so a green local gate is a green CI in practice.
+`task check` covers the same checks (the ruleguard probe test included), with the limits above already set (`-p 4`, `--concurrency 4`). CI covers them too, with the linter version in `.golangci-version`; the ruleguard probe test requires that the first `golangci-lint` on PATH is exactly that version.
 
 Install the pinned tools with `task tools` if you do not have them.
 

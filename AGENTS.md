@@ -21,12 +21,13 @@ The machine limits (`-p 4`, `--concurrency 4`) keep a local run from using every
 ```sh
 go build ./...
 GOARCH=amd64 go vet ./... && GOARCH=arm64 go vet ./...
+go vet -tags ruleguard ./rules/
 go test -p 4 -race -shuffle=on -count=1 ./...
 golangci-lint config verify
 golangci-lint run --concurrency 4
-go mod tidy -diff
-(cd rules && go mod tidy -diff)
+go mod tidy -diff && go mod verify
+(cd rules && go mod tidy -diff && go mod verify)
 GOLANGCI_LINT_REQUIRED=1 go test -count=1 ./rules/rulestest/
 ```
 
-`task check` runs the same steps.
+`task check` covers the same checks. The ruleguard probe test requires that the first `golangci-lint` on PATH is exactly the version in `.golangci-version` (`task tools` installs it); the lint run itself accepts v2.16.0 or newer.
