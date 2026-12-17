@@ -38,7 +38,8 @@ type Registrar struct {
 }
 
 // registry is the state a root registrar and its scoped registrars share. The
-// mutex is held for the whole of every method that touches it.
+// mutex is held for the whole of every method that touches it, except that
+// Install releases it before it adds tools to a server.
 type registry struct {
 	mu sync.RWMutex
 
@@ -243,8 +244,19 @@ func (r *Registrar) Finish() error {
 // reaches a server before the policy is validated, and a failed or missing
 // Finish leaves nothing on a server. It can be called for any number of
 // servers, concurrently. A tool that is not exposed is on no server, so a
-// client that calls it gets the SDK's unknown-tool error.
+// client that calls it gets the SDK's unknown-tool error. Install does not
+// hold the registrar's lock while it adds tools to s, so code the server runs
+// meanwhile (its logger, for one) may call the registrar.
 func (r *Registrar) Install(s *mcp.Server) {
+	for _, install := range r.finishedInstallers(s) {
+		install(s)
+	}
+}
+
+// finishedInstallers returns the installers once Finish has returned nil. The
+// list cannot change after Finish (AddTool panics then), so the caller runs it
+// without the lock.
+func (r *Registrar) finishedInstallers(s *mcp.Server) []func(*mcp.Server) {
 	reg := r.registry()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
@@ -254,9 +266,7 @@ func (r *Registrar) Install(s *mcp.Server) {
 	if !reg.finished || reg.finishErr != nil {
 		panic("policy: Install before a successful Finish")
 	}
-	for _, install := range reg.installers {
-		install(s)
-	}
+	return reg.installers
 }
 
 // IsExposed reports whether a registered tool is exposed. The answer is final

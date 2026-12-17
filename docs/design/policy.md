@@ -124,7 +124,7 @@ Errors, which an operator can cause and so are returned:
 
 ## Concurrency
 
-One `sync.RWMutex` is held for the whole of each method: the write lock for `AddTool` (including the SDK calls), `Toolset` and `Finish`, the read lock for `Install` and the queries. Concurrent `Install` calls for per-request servers do not wait for each other. `AddTool` copies the tool (name, annotations and their pointer hints, `Meta`, `Icons`), so a caller who changes its tool afterwards changes nothing that was checked. Schemas are copied by reference: do not change a tool's schemas after `AddTool`. The `Meta` map is copied one level deep, so its values are shared.
+One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool` (including the SDK calls), `Toolset` and `Finish`, the read lock for the queries. `Install` takes the read lock only to check that `Finish` succeeded and to read the installer list, which cannot change after `Finish`; it adds the tools to the server without the lock, so code the server runs meanwhile, such as its logger, can call the registrar without deadlocking. Concurrent `Install` calls for per-request servers do not wait for each other. `AddTool` copies the tool (name, annotations and their pointer hints, `Meta`, `Icons`), so a caller who changes its tool afterwards changes nothing that was checked. Schemas are copied by reference: do not change a tool's schemas after `AddTool`. The `Meta` map is copied one level deep, so its values are shared.
 
 ## Invariants
 
