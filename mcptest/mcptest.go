@@ -18,6 +18,14 @@ import (
 // fails the test.
 func Connect(tb testing.TB, s *mcp.Server) *mcp.ClientSession {
 	tb.Helper()
+	cs, _ := connect(tb, s)
+	return cs
+}
+
+// connect is [Connect] that also returns the server session, so a caller can
+// close both sessions before the test ends.
+func connect(tb testing.TB, s *mcp.Server) (*mcp.ClientSession, *mcp.ServerSession) {
+	tb.Helper()
 	ctx := tb.Context()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ss, err := s.Connect(ctx, serverTransport, nil)
@@ -31,15 +39,21 @@ func Connect(tb testing.TB, s *mcp.Server) *mcp.ClientSession {
 		tb.Fatalf("mcptest: client connect: %v", err)
 	}
 	tb.Cleanup(func() { _ = cs.Close() })
-	return cs
+	return cs, ss
 }
 
-// ListTools returns every tool s lists, following pagination. A listing error
-// fails the test.
+// ListTools returns every tool s lists, following pagination. Its sessions
+// are closed before it returns, so it leaves no session open on s. A listing
+// error fails the test.
 func ListTools(tb testing.TB, s *mcp.Server) []*mcp.Tool {
 	tb.Helper()
+	cs, ss := connect(tb, s)
+	defer func() {
+		_ = cs.Close()
+		_ = ss.Close()
+	}()
 	var tools []*mcp.Tool
-	for tool, err := range Connect(tb, s).Tools(tb.Context(), nil) {
+	for tool, err := range cs.Tools(tb.Context(), nil) {
 		if err != nil {
 			tb.Fatalf("mcptest: list tools: %v", err)
 		}

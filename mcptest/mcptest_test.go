@@ -50,6 +50,16 @@ func TestListToolsFollowsPagination(t *testing.T) {
 	}
 }
 
+func TestListToolsClosesItsSessions(t *testing.T) {
+	s := serverWith(0, &mcp.Tool{Name: "echo"})
+	if got := len(mcptest.ListTools(t, s)); got != 1 {
+		t.Fatalf("ListTools listed %d tools, want 1", got)
+	}
+	for range s.Sessions() {
+		t.Fatal("ListTools left a session open on the server after it returned")
+	}
+}
+
 func TestConnectCallsTools(t *testing.T) {
 	cs := mcptest.Connect(t, serverWith(0, &mcp.Tool{Name: "echo"}))
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "echo", Arguments: map[string]any{}})

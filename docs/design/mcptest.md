@@ -7,7 +7,7 @@ Design note for `github.com/tphakala/ruori/mcptest`. It is reviewed before the c
 An MCP client chooses tools from their names, titles, descriptions and annotations. Each server in the family carries its own test that checks those fields, and the copies disagree on details. `mcptest` is one linter with the details turned into options, plus two helpers to read the tools a server lists over a real in-memory session.
 
 - `Connect(tb, s)` connects a client to `s` over an in-memory transport and returns the session. Both sessions close in `tb.Cleanup`; a connect error is `tb.Fatalf`.
-- `ListTools(tb, s)` returns every listed tool, following pagination.
+- `ListTools(tb, s)` returns every listed tool, following pagination, and closes its sessions before it returns.
 - `Lint(tools, opts...)` returns every finding for a tool list. It does not need a server, so a test can lint a literal list.
 - `AssertTools(tb, s, opts...)` lists the tools and reports each finding with `tb.Errorf`, so one run shows every defect.
 
