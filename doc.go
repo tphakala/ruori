@@ -1,0 +1,14 @@
+// Package ruori is a shared library for Model Context Protocol servers built
+// on github.com/modelcontextprotocol/go-sdk.
+//
+// The root package holds no code. The functionality will live in small,
+// independent packages that consumers import one by one. Planned for v0.1.0:
+//
+//   - policy: tool classes, annotation presets and a registrar that decides
+//     which tools a server exposes.
+//   - fence: an untrusted-data fence for tool and resource output.
+//   - mcptest: an in-memory client session helper and tool-quality checks.
+//
+// Later releases are planned to add serve, envconfig, redact, doctor and httpretry.
+// The plan, package list and release order are in docs/plan.md.
+package ruori
