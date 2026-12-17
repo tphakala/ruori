@@ -405,6 +405,19 @@ func TestLintOptions(t *testing.T) {
 			nil, nil,
 		},
 		{
+			"default warning takes a word start after a rejected occurrence",
+			mutated(func(c *clean) {
+				c.del.Description = "Unlike the non-destructive preview, this call is destructive and removes the VLAN."
+			}),
+			nil, nil,
+		},
+		{
+			"default warning does not take a word after a digit",
+			mutated(func(c *clean) { c.del.Description = "Deletes VLAN 42 by its ID, a v2destructive call in old tooling." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
 			"TitleIn(TitleTool) with only the annotation title", mutated(func(*clean) {}),
 			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleTool)},
 			[]string{"create_vlan/title", "delete_vlan/title", "list_vlans/title"},
