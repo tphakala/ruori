@@ -10,5 +10,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Repository scaffold: lint configuration, CI, Taskfile.
 - `fence`: one untrusted-data fence for tool and resource output. A compact `json.Marshal` body, so data cannot forge the closing tag; a one-line note per server; result helpers that emit no `structuredContent`; errors that never carry the data's text; and the server-instructions sentence.
+- `mcptest`: an in-memory client session helper (`Connect`, `ListTools`) and a tool-quality linter (`Lint`, `AssertTools`). It checks annotations, titles, descriptions, destructive warnings, schema property descriptions and the `enum=` leak. Options cover the title field, a read tool's `DestructiveHint`, description length and depth, warning wording, output schemas, sibling references, an exact expected tool set, and custom per-tool and set-level checks.
 
 [Unreleased]: https://github.com/tphakala/ruori/commits/main
