@@ -333,7 +333,20 @@ func TestErrorValueIsEncodedAsText(t *testing.T) {
 		t.Fatalf("JSON error: %v", err)
 	}
 	decodeBody(t, checkFence(t, out), map[string]any{"code": float64(7)})
+
+	// A typed nil error pointer is encoded as null: its Error method reads a
+	// field, so calling it would panic.
+	out, err = f.JSON((*fieldError)(nil))
+	if err != nil {
+		t.Fatalf("JSON error: %v", err)
+	}
+	decodeBody(t, checkFence(t, out), nil)
 }
+
+// fieldError is an error whose Error method dereferences its receiver.
+type fieldError struct{ msg string }
+
+func (e *fieldError) Error() string { return e.msg }
 
 // jsonError is an error that marshals itself.
 type jsonError struct{}
