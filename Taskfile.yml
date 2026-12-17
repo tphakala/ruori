@@ -65,8 +65,8 @@ tasks:
       - go test -count=1 ./rules/rulestest/
       # The analysis cache is not keyed on the rule files, so a lint run after
       # a matcher edit can report stale findings; clear it so the next
-      # `task lint` sees the edited matchers. The clean fails while another
-      # golangci-lint process holds the cache, which is not worth failing for.
+      # `task lint` sees the edited matchers. The clean is best effort: a
+      # failure does not fail the task.
       - cmd: golangci-lint cache clean
         ignore_error: true
 
