@@ -246,7 +246,8 @@ func (r *Registrar) Finish() error {
 // servers, concurrently. A tool that is not exposed is on no server, so a
 // client that calls it gets the SDK's unknown-tool error. Install does not
 // hold the registrar's lock while it adds tools to s, so code the server runs
-// meanwhile (its logger, for one) may call the registrar.
+// meanwhile (its logger, for one) may call Finish, Install and the queries
+// without deadlocking.
 func (r *Registrar) Install(s *mcp.Server) {
 	for _, install := range r.finishedInstallers(s) {
 		install(s)
