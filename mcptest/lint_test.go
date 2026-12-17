@@ -615,6 +615,18 @@ func TestLintOptions(t *testing.T) {
 			[]string{"create_vlan/expected-tools"},
 		},
 		{
+			"ExpectTools with an empty set accepts an empty list",
+			func() []*mcp.Tool { return nil },
+			[]mcptest.Option{mcptest.ExpectTools(map[string]*mcp.ToolAnnotations{})},
+			nil,
+		},
+		{
+			"ExpectTools with tools still reports an empty list",
+			func() []*mcp.Tool { return nil },
+			[]mcptest.Option{mcptest.ExpectTools(expected())},
+			[]string{"/no-tools", "create_vlan/expected-tools", "delete_vlan/expected-tools", "list_vlans/expected-tools"},
+		},
+		{
 			"ExpectTools with a nil value checks presence only", mutated(func(c *clean) { c.read.Annotations.IdempotentHint = true }),
 			[]mcptest.Option{mcptest.ExpectTools(map[string]*mcp.ToolAnnotations{
 				"list_vlans": nil, "create_vlan": nil, "delete_vlan": nil,

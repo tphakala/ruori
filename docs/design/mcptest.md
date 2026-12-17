@@ -21,7 +21,7 @@ Normalization for title and description comparisons: lowercase, replace `_`, `-`
 
 | Rule | Default behavior |
 |---|---|
-| `no-tools` | An empty list gives one set-level finding. |
+| `no-tools` | An empty list gives one set-level finding, unless `ExpectTools` was given an empty set. |
 | `annotations` | Nil annotations are a finding. The spec defaults then apply (`destructiveHint` and `openWorldHint` default to true, go-sdk v1.8.0 `mcp/protocol.go:1970-1984`), so a client treats the tool as an open-world destructive write. The hint rules are skipped for that tool. |
 | `title` | A title is required, in `Tool.Title` or `Annotations.Title` (`TitleIn` narrows that). A title that equals the name after normalization is a finding. With nil annotations and `TitleIn(TitleAnnotations)` the result is a title finding, never a nil dereference. |
 | `description` | Non-empty, at least 40 runes after trimming, and not equal after normalization to the name or either title. A description that restates the name or a title gets that finding only, not also a length finding. |

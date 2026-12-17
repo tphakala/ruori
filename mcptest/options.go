@@ -199,7 +199,8 @@ func RequireSiblingMention() Option {
 // ExpectTools requires the listed tools to be exactly the keys of want. A
 // non-nil value also fixes the tool's ReadOnlyHint, IdempotentHint,
 // DestructiveHint and OpenWorldHint; a nil value checks presence only. The
-// annotations are copied.
+// annotations are copied. An empty want expects no tools, so an empty list
+// then gives no no-tools finding.
 func ExpectTools(want map[string]*mcp.ToolAnnotations) Option {
 	copied := make(map[string]*mcp.ToolAnnotations, len(want))
 	for name, a := range want {

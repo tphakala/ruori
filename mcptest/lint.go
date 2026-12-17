@@ -50,7 +50,7 @@ func (f Finding) String() string {
 func Lint(tools []*mcp.Tool, opts ...Option) []Finding {
 	cfg := newConfig(opts)
 	var out []Finding
-	if len(tools) == 0 {
+	if len(tools) == 0 && (!cfg.hasExpect || len(cfg.expect) > 0) {
 		out = append(out, Finding{Rule: RuleNoTools, Message: "no tools listed"})
 	}
 	for _, t := range tools {
