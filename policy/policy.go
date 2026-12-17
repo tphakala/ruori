@@ -23,11 +23,10 @@ type Policy struct {
 	Deny []string
 }
 
-// Validate reports every problem in the policy, joined, and an error for a nil
-// policy: no classes, a nil or
-// invalid class, an empty entry in a list, a name in both Allow and Deny, and
-// a class name used with two different bases. A policy that exposes no tools
-// is valid.
+// Validate reports every problem in the policy, joined: a nil policy, no
+// classes, a nil, invalid or foreign class (see [Check]), an empty entry in a
+// list, a name in both Allow and Deny, and a class name used with two different
+// bases. A policy that exposes no tools is valid.
 func (p *Policy) Validate() error {
 	if p == nil {
 		return errors.New("policy: nil policy")
@@ -79,11 +78,14 @@ func (p *Policy) String() string {
 	}
 	names := make([]string, len(p.Classes))
 	for i, c := range p.Classes {
-		if c == nil {
+		switch c.(type) {
+		case nil:
 			names[i] = "<nil>"
-			continue
+		case Base, customClass:
+			names[i] = c.Name()
+		default:
+			names[i] = fmt.Sprintf("<%T>", c)
 		}
-		names[i] = c.Name()
 	}
 	return "classes=" + listOr(names, "none") +
 		" toolsets=" + listOr(p.Toolsets, "all") +

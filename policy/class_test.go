@@ -204,3 +204,36 @@ func TestPresetsReturnFreshValues(t *testing.T) {
 		})
 	}
 }
+
+// foreign satisfies policy.Class from outside the package by embedding it, and
+// its slice field makes it unhashable.
+type foreign struct {
+	policy.Class
+
+	Tags []string
+}
+
+func TestForeignClassIsRejected(t *testing.T) {
+	t.Parallel()
+	for name, f := range map[string]foreign{
+		"wrapping a custom class": {Class: policy.Custom("operate", policy.Write)},
+		"wrapping nothing":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := policy.Check(f, policy.AnnotateUpdate("t")); err == nil {
+				t.Error("Check accepted a class that embeds policy.Class")
+			}
+			p := policy.Policy{Classes: []policy.Class{policy.Read, f}}
+			if err := p.Validate(); err == nil {
+				t.Error("Validate accepted a class that embeds policy.Class")
+			}
+			if got, err := policy.ParseClass("operate", f); err == nil {
+				t.Errorf("ParseClass returned the foreign class %v", got)
+			}
+			if got := p.String(); !strings.Contains(got, "foreign") {
+				t.Errorf("String() = %q, want the foreign type named", got)
+			}
+		})
+	}
+}

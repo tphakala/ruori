@@ -53,8 +53,10 @@ func (Base) isClass() {}
 
 func (b Base) valid() bool { return b >= Read && b <= Delete }
 
-// Class is a tool class: a built-in [Base] or a class made by [Custom]. Only
-// those two implement it.
+// Class is a tool class: a built-in [Base] or a class made by [Custom]. The
+// unexported method keeps other packages from implementing it, and a type that
+// embeds Class to get around that is rejected by [Check], [Policy.Validate] and
+// [ParseClass].
 //
 // Two classes are equal when they compare equal with ==: the same built-in, or
 // two custom classes with the same name and base.
@@ -109,11 +111,17 @@ func validClassName(name string) bool {
 	return true
 }
 
-// checkClass reports why c is not a usable class: it is nil, or its base is
-// invalid.
+// checkClass reports why c is not a usable class: it is nil, it is neither a
+// [Base] nor a class made by [Custom], or its base is invalid. It looks at the
+// dynamic type first and prints only the type, because a type that embeds
+// [Class] can hold a nil one.
 func checkClass(c Class) error {
-	if c == nil {
+	switch c.(type) {
+	case nil:
 		return errors.New("policy: nil class")
+	case Base, customClass:
+	default:
+		return fmt.Errorf("policy: class of type %T is not a built-in or Custom class", c)
 	}
 	if !c.Base().valid() {
 		return fmt.Errorf("policy: invalid class %s", c.Name())
@@ -123,7 +131,7 @@ func checkClass(c Class) error {
 
 // ParseClass returns the class named s, ignoring case and surrounding space.
 // It looks among the built-in classes and then among custom, which is the
-// server's own vocabulary; nil entries are skipped.
+// server's own vocabulary; nil and unusable entries (see [Check]) are skipped.
 func ParseClass(s string, custom ...Class) (Class, error) {
 	name := strings.ToLower(strings.TrimSpace(s))
 	for _, b := range builtins {
@@ -145,7 +153,8 @@ func ParseClass(s string, custom ...Class) (Class, error) {
 //   - Write: ReadOnlyHint false, DestructiveHint any.
 //   - Delete: ReadOnlyHint false, DestructiveHint set to true.
 //
-// A nil class, an invalid base and nil annotations are errors. The class is
+// A nil class, a class that is neither a [Base] nor made by [Custom], an
+// invalid base and nil annotations are errors. The class is
 // declared by the caller, not inferred from the annotations, so one preset can
 // fit more than one class: [AnnotateUpdate] fits both Write and Delete.
 func Check(c Class, a *mcp.ToolAnnotations) error {
