@@ -75,20 +75,16 @@ tasks:
     cmds:
       - go mod tidy
       - go mod verify
-      - cmd: go mod tidy
-        dir: rules
-      - cmd: go mod verify
-        dir: rules
+      - cd rules && go mod tidy
+      - cd rules && go mod verify
 
   tidy:check:
     desc: Fail if go.mod or go.sum need tidying, in the root module and in rules/
     cmds:
       - go mod tidy -diff
       - go mod verify
-      - cmd: go mod tidy -diff
-        dir: rules
-      - cmd: go mod verify
-        dir: rules
+      - cd rules && go mod tidy -diff
+      - cd rules && go mod verify
 
   vuln:
     desc: Scan for known vulnerabilities in the dependency graph
