@@ -25,7 +25,7 @@ Install the pinned tools with `task tools` if you do not have them.
 - Every exported behavior needs a test that pins it. Add tests for new behaviour and for every bug fix. Before you push, break the line a new test pins and confirm the test fails; a test that cannot fail proves nothing.
 - Fix lint findings in the code. Do not add a `//nolint` directive, and do not add an exclusion or disable a linter to get past a finding.
 - Note user-facing changes in `CHANGELOG.md` under **Unreleased**.
-- Write commit messages as one imperative sentence that says what the change does, for example "Reject a duplicate tool name at registration". Dependency and CI bumps may use a `build:` or `ci:` prefix.
+- Write commit messages as one imperative sentence that says what the change does, for example "Reject a duplicate tool name at registration". Dependabot prefixes its dependency bumps with `deps:` and its CI bumps with `ci:`.
 
 ## Reporting security issues
 
