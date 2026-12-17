@@ -82,6 +82,7 @@ func TestRulesFireOnProbe(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "run",
 		"--allow-parallel-runners",
+		"--concurrency", "4",
 		"--enable-only", "gocritic",
 		"--uniq-by-line=false",
 		"--max-issues-per-linter=0",

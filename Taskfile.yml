@@ -44,12 +44,12 @@ tasks:
     desc: Validate the linter config and run golangci-lint
     cmds:
       - golangci-lint config verify
-      - golangci-lint run --concurrency 4
+      - golangci-lint run --concurrency 4 --allow-parallel-runners
 
   lint:fix:
     desc: Run golangci-lint and apply the fixes it can make
     cmds:
-      - golangci-lint run --concurrency 4 --fix
+      - golangci-lint run --concurrency 4 --allow-parallel-runners --fix
 
   fmt:
     desc: Format the tree with the configured formatters (gofumpt, goimports)
