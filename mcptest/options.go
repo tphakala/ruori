@@ -122,10 +122,11 @@ func DefaultDestructiveWarning() [][]string {
 	return [][]string{{"destructive", "cannot be undone", "irreversible", "permanent"}}
 }
 
-// DestructiveWarning requires the lowercased description of a destructive tool
-// (not read-only, DestructiveHint true) to contain at least one word from every
-// group. With no groups the rule is off. It lowercases and copies the groups,
-// and panics on an empty group or an empty word.
+// DestructiveWarning requires the description of a destructive tool (not
+// read-only, DestructiveHint true), lowercased and with whitespace collapsed,
+// to contain at least one word from every group. With no groups the rule is
+// off. It lowercases, collapses whitespace in and copies the groups, and
+// panics on an empty group or an empty word.
 func DestructiveWarning(groups ...[]string) Option {
 	copied := make([][]string, len(groups))
 	for i, g := range groups {
@@ -134,10 +135,10 @@ func DestructiveWarning(groups ...[]string) Option {
 		}
 		copied[i] = make([]string, len(g))
 		for j, w := range g {
-			if w == "" {
+			copied[i][j] = collapseSpace(strings.ToLower(w))
+			if copied[i][j] == "" {
 				panic(fmt.Sprintf("mcptest: DestructiveWarning: group %d has an empty word", i))
 			}
-			copied[i][j] = strings.ToLower(w)
 		}
 	}
 	return func(c *config) { c.warnGroups = copied }

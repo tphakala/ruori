@@ -353,6 +353,23 @@ func TestLintOptions(t *testing.T) {
 			[]mcptest.Option{solidserver},
 			nil,
 		},
+		{
+			"DestructiveWarning matches a phrase wrapped across lines",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. The change cannot be\n\tundone, ever." }),
+			[]mcptest.Option{mcptest.DestructiveWarning([]string{"Cannot   Be Undone"})},
+			nil,
+		},
+		{
+			"DestructiveWarning ignores case in the description",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This is DESTRUCTIVE." }),
+			nil, nil,
+		},
+		{
+			"DestructiveWarning ignores case in a group word",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID; the change is irreversible." }),
+			[]mcptest.Option{mcptest.DestructiveWarning([]string{"Irreversible"})},
+			nil,
+		},
 		{"DestructiveWarning() disables the rule", mutated(noWarning), []mcptest.Option{mcptest.DestructiveWarning()}, nil},
 		{
 			"TitleIn(TitleTool) with only the annotation title", mutated(func(*clean) {}),
@@ -716,6 +733,7 @@ func TestOptionConstructorsPanic(t *testing.T) {
 		"MinDescriptionLength negative":  func() { mcptest.MinDescriptionLength(-1) },
 		"DestructiveWarning empty group": func() { mcptest.DestructiveWarning([]string{"a"}, nil) },
 		"DestructiveWarning empty word":  func() { mcptest.DestructiveWarning([]string{""}) },
+		"DestructiveWarning blank word":  func() { mcptest.DestructiveWarning([]string{" \n"}) },
 		"TitleIn":                        func() { mcptest.TitleIn(mcptest.TitleRule(9)) },
 		"ReadDestructiveHint":            func() { mcptest.ReadDestructiveHint(mcptest.HintRule(9)) },
 		"OutputSchema":                   func() { mcptest.OutputSchema(mcptest.SchemaRule(9)) },

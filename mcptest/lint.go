@@ -100,9 +100,12 @@ var separators = strings.NewReplacer("_", " ", "-", " ", ".", " ")
 // normalize lowercases s, turns "_", "-" and "." into spaces and collapses
 // whitespace, so "List VLANs." equals "list_vlans".
 func normalize(s string) string {
-	s = separators.Replace(strings.ToLower(s))
-	return strings.Join(strings.Fields(s), " ")
+	return collapseSpace(separators.Replace(strings.ToLower(s)))
 }
+
+// collapseSpace replaces each run of whitespace in s with one space and trims
+// both ends.
+func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func annotationTitle(t *mcp.Tool) string {
 	if t.Annotations == nil {
@@ -184,7 +187,7 @@ func checkDestructiveWarning(c *collector, t *mcp.Tool, cfg *config) {
 	if a == nil || a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint {
 		return
 	}
-	desc := strings.ToLower(t.Description)
+	desc := collapseSpace(strings.ToLower(t.Description))
 	for _, group := range cfg.warnGroups {
 		if slices.ContainsFunc(group, func(w string) bool { return strings.Contains(desc, w) }) {
 			continue
