@@ -22,3 +22,7 @@ coverage.txt
 # Local assistant state; never part of the project
 .claude/
 CLAUDE.local.md
+
+# Workspace checksums. go.work exists only so lint can load the ruleguard
+# DSL; commands such as go mod download write this file in workspace mode.
+go.work.sum

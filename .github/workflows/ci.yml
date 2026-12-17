@@ -90,6 +90,14 @@ jobs:
         run: golangci-lint config verify
       - name: Lint
         run: golangci-lint run
+      - name: Compile the ruleguard matchers
+        run: go vet -tags ruleguard ./rules/
+      # The probe test skips when golangci-lint is missing or not the pinned
+      # version; GOLANGCI_LINT_REQUIRED turns that skip into a failure here.
+      - name: Check every ruleguard matcher fires on its probe
+        env:
+          GOLANGCI_LINT_REQUIRED: '1'
+        run: go test -count=1 ./rules/rulestest/
 
   tidy:
     name: Tidy
@@ -107,6 +115,12 @@ jobs:
       - name: Check go.mod and go.sum are tidy
         run: go mod tidy -diff
       - name: Verify module checksums
+        run: go mod verify
+      - name: Check rules/go.mod and rules/go.sum are tidy
+        working-directory: rules
+        run: go mod tidy -diff
+      - name: Verify rules module checksums
+        working-directory: rules
         run: go mod verify
 
   vet:

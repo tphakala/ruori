@@ -4,7 +4,7 @@ Shared Go library for Model Context Protocol servers built on `github.com/modelc
 
 ## Conventions
 
-- Module path `github.com/tphakala/ruori`. One module, small independent packages.
+- Module path `github.com/tphakala/ruori`. One module, small independent packages. `rules/` is the exception: a nested lint-only module holding the ruleguard matchers, joined to the root by `go.work`. Run `cd rules && go mod tidy` there.
 - Dependencies: the standard library and go-sdk only. A new dependency needs an explicit decision recorded in `docs/plan.md`.
 - `go.mod` names the Go minor only (`go 1.27`) and has no `toolchain` line.
 - golangci-lint v2.16.0 or newer. Fix lint findings in the code; do not suppress them.
@@ -21,10 +21,13 @@ The machine limits (`-p 4`, `--concurrency 4`) keep a local run from using every
 ```sh
 go build ./...
 GOARCH=amd64 go vet ./... && GOARCH=arm64 go vet ./...
+go vet -tags ruleguard ./rules/
 go test -p 4 -race -shuffle=on -count=1 ./...
 golangci-lint config verify
 golangci-lint run --concurrency 4
-go mod tidy -diff
+go mod tidy -diff && go mod verify
+(cd rules && go mod tidy -diff && go mod verify)
+GOLANGCI_LINT_REQUIRED=1 go test -count=1 ./rules/rulestest/
 ```
 
-`task check` runs the same steps.
+`task check` covers the same checks. The ruleguard probe test requires that the first `golangci-lint` on PATH is exactly the version in `.golangci-version` (`task tools` installs it); the lint run itself accepts v2.16.0 or newer.

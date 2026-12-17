@@ -34,38 +34,57 @@ tasks:
       - go tool cover -func=coverage.out | tail -1
 
   vet:
-    desc: Run go vet for amd64 and arm64
+    desc: Run go vet for amd64 and arm64, and compile the ruleguard matchers
     cmds:
       - GOARCH=amd64 go vet ./...
       - GOARCH=arm64 go vet ./...
+      - go vet -tags ruleguard ./rules/
 
   lint:
     desc: Validate the linter config and run golangci-lint
     cmds:
       - golangci-lint config verify
-      - golangci-lint run --concurrency 4
+      - golangci-lint run --concurrency 4 --allow-parallel-runners
 
   lint:fix:
     desc: Run golangci-lint and apply the fixes it can make
     cmds:
-      - golangci-lint run --concurrency 4 --fix
+      - golangci-lint run --concurrency 4 --allow-parallel-runners --fix
 
   fmt:
     desc: Format the tree with the configured formatters (gofumpt, goimports)
     cmds:
       - golangci-lint fmt
 
+  rules:
+    desc: Compile the ruleguard matchers and check every one fires on its probe
+    env:
+      GOLANGCI_LINT_REQUIRED: '1'
+    cmds:
+      - go vet -tags ruleguard ./rules/
+      - go test -count=1 ./rules/rulestest/
+      # The analysis cache is not keyed on the rule files, so a lint run after
+      # a matcher edit can report stale findings; clear it so the next
+      # `task lint` sees the edited matchers. The clean is best effort: a
+      # failure does not fail the task.
+      - cmd: golangci-lint cache clean
+        ignore_error: true
+
   tidy:
-    desc: Tidy and verify go.mod
+    desc: Tidy and verify go.mod, in the root module and in rules/
     cmds:
       - go mod tidy
       - go mod verify
+      - cd rules && go mod tidy
+      - cd rules && go mod verify
 
   tidy:check:
-    desc: Fail if go.mod or go.sum need tidying
+    desc: Fail if go.mod or go.sum need tidying, in the root module and in rules/
     cmds:
       - go mod tidy -diff
       - go mod verify
+      - cd rules && go mod tidy -diff
+      - cd rules && go mod verify
 
   vuln:
     desc: Scan for known vulnerabilities in the dependency graph
@@ -79,10 +98,11 @@ tasks:
       - go install golang.org/x/vuln/cmd/govulncheck@latest
 
   check:
-    desc: Full local gate (build, vet, tidy check, lint, race tests)
+    desc: Full local gate (build, vet, tidy check, lint, rules, race tests)
     cmds:
       - task: build
       - task: vet
       - task: tidy:check
       - task: lint
+      - task: rules
       - task: test:race
