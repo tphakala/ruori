@@ -161,13 +161,15 @@ func TestConnectClosesBothSessionsOnCleanup(t *testing.T) {
 	if len(f.cleanups) != 2 {
 		t.Fatalf("Connect registered %d cleanups, want 2 (server and client session)", len(f.cleanups))
 	}
-	if err := cs.Ping(t.Context(), nil); err != nil {
+	// ListTools rather than Ping: go-sdk v1.9.1 refuses ping under its newer
+	// protocol version (mcp/client.go:1174), and this test also runs there.
+	if _, err := cs.ListTools(t.Context(), nil); err != nil {
 		t.Fatalf("session is not usable before cleanup: %v", err)
 	}
 	for _, cleanup := range slices.Backward(f.cleanups) {
 		cleanup()
 	}
-	if err := cs.Ping(t.Context(), nil); err == nil {
+	if _, err := cs.ListTools(t.Context(), nil); err == nil {
 		t.Fatal("session still answers after the cleanups ran")
 	}
 }
