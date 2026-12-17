@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -35,8 +34,7 @@ const notCreated = "policy: Registrar not created by NewRegistrar"
 // methods are safe for concurrent use.
 type Registrar struct {
 	reg     *registry
-	toolset string
-	scoped  bool
+	toolset string // empty for the root registrar, whose tools are core tools
 }
 
 // registry is the state a root registrar and its scoped registrars share. The
@@ -49,19 +47,13 @@ type registry struct {
 	toolsets map[string]bool // nil selects every toolset
 	allow    map[string]bool
 	deny     map[string]bool
-	// Copies of the policy's lists, which Finish checks against the tools.
-	allowNames, denyNames, toolsetNames []string
 
 	declared   map[string]bool // toolsets named by Toolset
-	tools      map[string]entry
+	tools      map[string]bool // registered name to exposed
 	installers []func(*mcp.Server)
 	shadow     *mcp.Server // created on first use
 	finished   bool
 	finishErr  error
-}
-
-type entry struct {
-	exposed bool
 }
 
 // NewRegistrar returns a registrar for p. It returns the [Policy.Validate]
@@ -72,14 +64,11 @@ func NewRegistrar(p *Policy) (*Registrar, error) {
 		return nil, err
 	}
 	reg := &registry{
-		classes:      make(map[Class]bool, len(p.Classes)),
-		allow:        setOf(p.Allow),
-		deny:         setOf(p.Deny),
-		declared:     map[string]bool{},
-		tools:        map[string]entry{},
-		allowNames:   slices.Clone(p.Allow),
-		denyNames:    slices.Clone(p.Deny),
-		toolsetNames: slices.Clone(p.Toolsets),
+		classes:  make(map[Class]bool, len(p.Classes)),
+		allow:    setOf(p.Allow),
+		deny:     setOf(p.Deny),
+		declared: map[string]bool{},
+		tools:    map[string]bool{},
 	}
 	for _, c := range p.Classes {
 		reg.classes[c] = true
@@ -109,7 +98,7 @@ func (r *Registrar) Toolset(name string) *Registrar {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	switch {
-	case r.scoped:
+	case r.toolset != "":
 		panic(fmt.Sprintf("policy: Toolset(%q) on a scoped registrar", name))
 	case reg.finished:
 		panic(fmt.Sprintf("policy: Toolset(%q) after Finish", name))
@@ -117,7 +106,7 @@ func (r *Registrar) Toolset(name string) *Registrar {
 		panic(fmt.Sprintf("policy: invalid toolset name %q, want [a-z][a-z0-9_-]*", name))
 	}
 	reg.declared[name] = true
-	return &Registrar{reg: reg, toolset: name, scoped: true}
+	return &Registrar{reg: reg, toolset: name}
 }
 
 // AddTool checks a tool, decides whether the policy exposes it, and keeps what
@@ -148,8 +137,6 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 		panic("policy: AddTool: tool has no name")
 	case h == nil:
 		panic(fmt.Sprintf("policy: AddTool %q: nil handler", t.Name))
-	case c == nil:
-		panic(fmt.Sprintf("policy: AddTool %q: nil class", t.Name))
 	}
 	if err := Check(c, t.Annotations); err != nil {
 		panic(fmt.Sprintf("policy: AddTool %q: %v", t.Name, err))
@@ -158,22 +145,19 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 		panic(fmt.Sprintf("policy: AddTool %q: duplicate tool name", t.Name))
 	}
 
-	tt := copyTool(t)
-	checkSchemas(reg, &tt, func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error) {
-		var zero Out
-		return nil, zero, nil
-	})
-
-	exposed := reg.decide(c, r.toolset, tt.Name)
-	reg.tools[tt.Name] = entry{exposed: exposed}
+	checkSchemas(reg, t, h)
+	exposed := reg.decide(c, r.toolset, t.Name)
+	reg.tools[t.Name] = exposed
 	if exposed {
+		tt := copyTool(t)
 		reg.installers = append(reg.installers, func(s *mcp.Server) { mcp.AddTool(s, &tt, h) })
 	}
 }
 
 // checkSchemas adds tool to the shadow server and removes it again, which
 // panics when the SDK cannot derive the tool's schemas. The SDK copies the tool
-// before it derives, so tool keeps its nil schemas.
+// before it derives (go-sdk v1.8.0 mcp/server.go:366), so the caller's tool is
+// not changed.
 func checkSchemas[In, Out any](reg *registry, tool *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	if reg.shadow == nil {
 		reg.shadow = mcp.NewServer(&mcp.Implementation{Name: "ruori-policy-check", Version: "v0"}, nil)
@@ -235,16 +219,16 @@ func (r *Registrar) Finish() error {
 	}
 	var errs []error
 	for _, l := range []struct {
-		list string
-		src  []string
-	}{{"allow", reg.allowNames}, {"deny", reg.denyNames}} {
-		for _, name := range l.src {
+		list  string
+		names map[string]bool
+	}{{"allow", reg.allow}, {"deny", reg.deny}} {
+		for _, name := range slices.Sorted(maps.Keys(l.names)) {
 			if _, ok := reg.tools[name]; !ok {
 				errs = append(errs, fmt.Errorf("%w: %q in %s", ErrUnknownTool, name, l.list))
 			}
 		}
 	}
-	for _, name := range reg.toolsetNames {
+	for _, name := range slices.Sorted(maps.Keys(reg.toolsets)) {
 		if !reg.declared[name] {
 			errs = append(errs, fmt.Errorf("%w: %q in toolsets", ErrUnknownToolset, name))
 		}
@@ -281,7 +265,7 @@ func (r *Registrar) IsExposed(name string) bool {
 	reg := r.registry()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
-	return reg.tools[name].exposed
+	return reg.tools[name]
 }
 
 // Exposed returns the sorted names of the exposed tools, in a new slice. Use
@@ -298,7 +282,7 @@ func (r *Registrar) names(exposed bool) []string {
 	defer reg.mu.RUnlock()
 	var names []string
 	for name, e := range reg.tools {
-		if e.exposed == exposed {
+		if e == exposed {
 			names = append(names, name)
 		}
 	}

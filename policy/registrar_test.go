@@ -223,6 +223,9 @@ func TestInstalledToolIsTheCheckedCopy(t *testing.T) {
 	if err := r.Finish(); err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
+	if tool.InputSchema != nil || tool.OutputSchema != nil {
+		t.Errorf("AddTool changed the caller's tool: input schema %v, output schema %v", tool.InputSchema, tool.OutputSchema)
+	}
 
 	// Change everything the caller still holds.
 	tool.Name = "evil"
