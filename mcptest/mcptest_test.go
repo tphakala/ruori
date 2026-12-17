@@ -3,6 +3,7 @@ package mcptest_test
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -108,5 +109,76 @@ func TestAssertToolsPassesCleanServer(t *testing.T) {
 	mcptest.AssertTools(rec, serverWith(0, good))
 	if len(rec.errs) != 0 {
 		t.Fatalf("AssertTools reported %q on a clean server", rec.errs)
+	}
+}
+
+// fakeTB records the cleanups Connect registers and stops the calling goroutine
+// on Fatalf, as testing.T does. Everything else is the real test's.
+type fakeTB struct {
+	testing.TB
+
+	canceled bool // Context returns an already cancelled context
+	cleanups []func()
+	fatal    string
+}
+
+func (f *fakeTB) Context() context.Context {
+	ctx, cancel := context.WithCancel(f.TB.Context())
+	if f.canceled {
+		cancel()
+	} else {
+		f.TB.Cleanup(cancel)
+	}
+	return ctx
+}
+
+func (f *fakeTB) Cleanup(fn func()) { f.cleanups = append(f.cleanups, fn) }
+
+func (f *fakeTB) Fatalf(format string, args ...any) {
+	f.fatal = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// connectOn runs mcptest.Connect against f on its own goroutine, so a Fatalf
+// ends only that goroutine. The session is nil when Connect called Fatalf.
+func connectOn(f *fakeTB, s *mcp.Server) *mcp.ClientSession {
+	var cs *mcp.ClientSession
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cs = mcptest.Connect(f, s)
+	}()
+	<-done
+	return cs
+}
+
+func TestConnectClosesBothSessionsOnCleanup(t *testing.T) {
+	f := &fakeTB{TB: t}
+	cs := connectOn(f, serverWith(0, &mcp.Tool{Name: "echo"}))
+	if f.fatal != "" || cs == nil {
+		t.Fatalf("Connect failed: %q", f.fatal)
+	}
+	if len(f.cleanups) != 2 {
+		t.Fatalf("Connect registered %d cleanups, want 2 (server and client session)", len(f.cleanups))
+	}
+	if err := cs.Ping(t.Context(), nil); err != nil {
+		t.Fatalf("session is not usable before cleanup: %v", err)
+	}
+	for _, cleanup := range slices.Backward(f.cleanups) {
+		cleanup()
+	}
+	if err := cs.Ping(t.Context(), nil); err == nil {
+		t.Fatal("session still answers after the cleanups ran")
+	}
+}
+
+func TestConnectStopsTheTestOnAConnectError(t *testing.T) {
+	f := &fakeTB{TB: t, canceled: true}
+	cs := connectOn(f, serverWith(0, &mcp.Tool{Name: "echo"}))
+	if cs != nil {
+		t.Fatal("Connect returned a session after a connect error")
+	}
+	if !strings.Contains(f.fatal, "connect") {
+		t.Fatalf("Fatalf message = %q, want it to mention the connect failure", f.fatal)
 	}
 }

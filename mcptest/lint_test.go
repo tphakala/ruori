@@ -211,6 +211,16 @@ func TestLintRules(t *testing.T) {
 			"filter.items.name",
 		},
 		{
+			"undocumented property under an items array",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{
+					"filter": described(map[string]any{"type": "array", "items": []any{obj(map[string]any{"name": str("")})}}),
+				})
+			}),
+			[]string{"list_vlans/input-schema"},
+			"filter.items[0].name",
+		},
+		{
 			"undocumented property under prefixItems",
 			mutated(func(c *clean) {
 				c.read.InputSchema = obj(map[string]any{
@@ -541,6 +551,19 @@ func TestLintOptions(t *testing.T) {
 			[]string{"a.list-all/sibling-mention"},
 		},
 		{
+			"RequireSiblingMention finds a valid mention after a rejected one",
+			func() []*mcp.Tool {
+				return siblings(
+					[]string{"a.list", "a.list-all"},
+					[]string{
+						"Lists some records; use a.list-all for the complete set of records.",
+						"Lists all records; not xa.list, but a.list works for filtered subsets.",
+					})
+			},
+			[]mcptest.Option{mcptest.RequireSiblingMention()},
+			nil,
+		},
+		{
 			"RequireSiblingMention counts a mention in parentheses",
 			func() []*mcp.Tool {
 				return siblings(
@@ -624,6 +647,100 @@ func TestLintOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assertKeys(t, mcptest.Lint(tt.tools(), tt.opts...), tt.want)
 		})
+	}
+}
+
+// wantAll returns the annotations of every tool in c, as an ExpectTools map.
+func wantAll(c *clean) map[string]*mcp.ToolAnnotations {
+	return map[string]*mcp.ToolAnnotations{
+		c.read.Name: c.read.Annotations, c.write.Name: c.write.Annotations, c.del.Name: c.del.Annotations,
+	}
+}
+
+// expectedFindings returns the messages of the expected-tools findings.
+func expectedFindings(findings []mcptest.Finding) []string {
+	var msgs []string
+	for _, f := range findings {
+		if f.Rule == mcptest.RuleExpectedTools {
+			msgs = append(msgs, f.Tool+": "+f.Message)
+		}
+	}
+	return msgs
+}
+
+func TestExpectToolsComparesEveryHint(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(want map[string]*mcp.ToolAnnotations)
+		wantIn string
+	}{
+		{"ReadOnlyHint", func(w map[string]*mcp.ToolAnnotations) {
+			w["list_vlans"] = &mcp.ToolAnnotations{OpenWorldHint: new(true)}
+		}, "list_vlans: ReadOnlyHint is true, want false"},
+		{"IdempotentHint", func(w map[string]*mcp.ToolAnnotations) {
+			w["delete_vlan"] = &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)}
+		}, "delete_vlan: IdempotentHint is true, want false"},
+		{"OpenWorldHint", func(w map[string]*mcp.ToolAnnotations) {
+			w["list_vlans"] = &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)}
+		}, "list_vlans: OpenWorldHint is true, want false"},
+		{"DestructiveHint unset versus set", func(w map[string]*mcp.ToolAnnotations) {
+			w["list_vlans"] = &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false), OpenWorldHint: new(true)}
+		}, "list_vlans: DestructiveHint is unset, want false"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newClean()
+			want := wantAll(c)
+			tt.change(want)
+			got := expectedFindings(mcptest.Lint(c.list(), mcptest.ExpectTools(want)))
+			if len(got) != 1 || got[0] != tt.wantIn {
+				t.Fatalf("expected-tools findings = %q, want exactly %q", got, tt.wantIn)
+			}
+		})
+	}
+}
+
+func TestExpectToolsReportsEveryMissingAndUnexpectedName(t *testing.T) {
+	c := newClean()
+	want := map[string]*mcp.ToolAnnotations{"a_missing": nil, "b_missing": nil, "create_vlan": nil}
+	got := expectedFindings(mcptest.Lint(c.list(), mcptest.ExpectTools(want)))
+	wantMsgs := []string{
+		"a_missing: expected tool is not listed",
+		"b_missing: expected tool is not listed",
+		"delete_vlan: tool is not in the expected set",
+		"list_vlans: tool is not in the expected set",
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, wantMsgs) {
+		t.Fatalf("expected-tools findings = %q, want %q", got, wantMsgs)
+	}
+}
+
+func TestExpectToolsTreatsNilAnnotationsAsEmpty(t *testing.T) {
+	c := newClean()
+	want := wantAll(c)
+	c.read.Annotations = nil
+	got := expectedFindings(mcptest.Lint(c.list(), mcptest.ExpectTools(want)))
+	wantMsgs := []string{
+		"list_vlans: OpenWorldHint is unset, want true",
+		"list_vlans: ReadOnlyHint is false, want true",
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, wantMsgs) {
+		t.Fatalf("expected-tools findings = %q, want %q", got, wantMsgs)
+	}
+}
+
+func TestExpectToolsCopiesItsArgument(t *testing.T) {
+	c := newClean()
+	want := wantAll(c)
+	opt := mcptest.ExpectTools(want)
+	// Edits made after the call must not change what the option expects.
+	*want["create_vlan"].DestructiveHint = true
+	*want["create_vlan"].OpenWorldHint = false
+	delete(want, "delete_vlan")
+	if got := expectedFindings(mcptest.Lint(newClean().list(), opt)); len(got) != 0 {
+		t.Fatalf("a caller's edit changed the option: %q", got)
 	}
 }
 
