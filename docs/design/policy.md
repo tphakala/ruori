@@ -14,14 +14,14 @@ A server that exposes tools to a model should expose only the tools its operator
 
 The `Registrar` holds no server. `mcp.ServerOptions` is fixed when the server is created (go-sdk v1.8.0 `mcp/server.go:44`, the `opts` field), so a server's instructions must be known before `mcp.NewServer`, and a server that builds one `*mcp.Server` per HTTP request needs one registrar that serves many servers.
 
-1. `NewRegistrar(p)` validates the policy and copies its slices.
+1. `NewRegistrar(p)` takes the policy by pointer, validates it and copies its slices. `Policy` is 96 bytes, above the 80 bytes the project's linter allows for a value parameter, so `Validate`, `String` and `NewRegistrar` take a `*Policy`, and a nil policy is an error.
 2. `AddTool` (once per tool) runs ruori's checks, derives the tool's schemas through the SDK on a private shadow server and removes the tool from it again, decides whether the tool is exposed, and keeps a copy of the tool and an installer for it when it is.
 3. `Finish` checks every name in `Allow`, `Deny` and `Toolsets` against the full set that was offered, and returns every unknown name in one error.
 4. `Exposed`, `Hidden` and `IsExposed` report the decision, so the server can build its instructions and prompt list.
 5. `Install(s)` adds every exposed tool to `s`. It can be called any number of times, concurrently, for different servers.
 
 ```go
-r, err := policy.NewRegistrar(policy.Policy{Classes: access.Classes()})
+r, err := policy.NewRegistrar(&policy.Policy{Classes: access.Classes()})
 // handle err
 policy.AddTool(r, policy.Read, listTool, listHandler)
 policy.AddTool(r.Toolset("ipam"), policy.Delete, deleteTool, deleteHandler)
@@ -98,7 +98,7 @@ A nil class, an invalid base and nil annotations are errors. `AddTool` panics on
 type Policy struct { Classes []Class; Toolsets, Allow, Deny []string }
 ```
 
-`Validate` returns every problem it finds, joined: no classes, a nil or invalid class, an empty entry in a list, a name in both `Allow` and `Deny`, and one class name used with two bases. A policy that exposes no tools is valid.
+`Validate` (a pointer method) returns every problem it finds, joined: a nil policy, no classes, a nil or invalid class, an empty entry in a list, a name in both `Allow` and `Deny`, and one class name used with two bases. A policy that exposes no tools is valid.
 
 A tool on the root registrar is a core tool and is never hidden by toolset selection. `r.Toolset("ipam")` returns a registrar scoped to that toolset that shares state with the root. An empty `Policy.Toolsets` means all. The decision for a tool, in order: its class is in `Classes`, then its toolset is selected (or it is core), then `Allow` is empty or holds its name, then `Deny` does not hold its name. Matching is exact and case sensitive. `Allow` and `Deny` apply to core tools too.
 
