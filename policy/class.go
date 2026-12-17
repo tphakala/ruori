@@ -55,8 +55,8 @@ func (b Base) valid() bool { return b >= Read && b <= Delete }
 
 // Class is a tool class: a built-in [Base] or a class made by [Custom]. The
 // unexported method keeps other packages from implementing it, and a type that
-// embeds Class to get around that is rejected by [Check], [Policy.Validate] and
-// [ParseClass].
+// embeds Class to get around that is rejected by [Check] and [Policy.Validate]
+// and skipped by [ParseClass].
 //
 // Two classes are equal when they compare equal with ==: the same built-in, or
 // two custom classes with the same name and base.
@@ -84,7 +84,7 @@ func (customClass) isClass()         {}
 // [Policy.Classes]; no [Access] level does. Custom panics on a name outside
 // [a-z][a-z0-9_-]*, on a built-in name and on an invalid base.
 func Custom(name string, base Base) Class {
-	if !validClassName(name) {
+	if !validIdent(name) {
 		panic(fmt.Sprintf("policy: Custom: invalid class name %q, want [a-z][a-z0-9_-]*", name))
 	}
 	for _, b := range builtins {
@@ -98,7 +98,9 @@ func Custom(name string, base Base) Class {
 	return customClass{name: name, base: base}
 }
 
-func validClassName(name string) bool {
+// validIdent reports whether name matches [a-z][a-z0-9_-]*, the form of a class
+// name and of a toolset name.
+func validIdent(name string) bool {
 	if name == "" || name[0] < 'a' || name[0] > 'z' {
 		return false
 	}

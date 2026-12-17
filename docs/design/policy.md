@@ -56,7 +56,7 @@ func Custom(name string, base Base) Class
 Why open instead of a closed enum:
 
 - Domain-specific scopes stay out of ruori (`docs/plan.md`, "Not shared"). A closed enum would make ruori own every server's extra scope names and need a release for each.
-- The interface is sealed (`isClass` is unexported), so ordinary implementations stay out, and `Check`, `Policy.Validate` and `ParseClass` reject a type that embeds `Class` to get around that, so only `Base` and `Custom` classes are ever used; there is no global registry: `ParseClass(s, custom...)` takes the server's own vocabulary as arguments.
+- The interface is sealed (`isClass` is unexported), so ordinary implementations stay out, and `Check` and `Policy.Validate` reject a type that embeds `Class` to get around that, and `ParseClass` skips it, so only `Base` and `Custom` classes are ever used; there is no global registry: `ParseClass(s, custom...)` takes the server's own vocabulary as arguments.
 - Changing a `uint8` enum into an interface later would break every variable of type `policy.Class`, even though call sites that use the constants would survive.
 
 `Custom` panics on a name outside `[a-z][a-z0-9_-]*`, on a built-in name (`read`, `write`, `delete`) and on an invalid base. Two `Custom` values with the same name and base are equal. `Policy.Validate` rejects two classes with the same name and different bases. `Access` levels are defined over the three bases only, so adding a custom class never changes what an existing level enables.
@@ -98,7 +98,7 @@ A nil class, a class that is neither a `Base` nor made by `Custom`, an invalid b
 type Policy struct { Classes []Class; Toolsets, Allow, Deny []string }
 ```
 
-`Validate` (a pointer method) returns every problem it finds, joined: a nil policy, no classes, a nil or invalid class, an empty entry in a list, a name in both `Allow` and `Deny`, and one class name used with two bases. A policy that exposes no tools is valid.
+`Validate` (a pointer method) returns every problem it finds, joined: a nil policy, no classes, a nil, invalid or foreign class, an empty entry in a list, a name in both `Allow` and `Deny`, and one class name used with two bases. A policy that exposes no tools is valid.
 
 A tool on the root registrar is a core tool and is never hidden by toolset selection. `r.Toolset("ipam")` returns a registrar scoped to that toolset that shares state with the root. An empty `Policy.Toolsets` means all. The decision for a tool, in order: its class is in `Classes`, then its toolset is selected (or it is core), then `Allow` is empty or holds its name, then `Deny` does not hold its name. Matching is exact and case sensitive. `Allow` and `Deny` apply to core tools too.
 
@@ -110,7 +110,7 @@ Panics, all programmer errors that fail at the registration call site:
 
 - a nil or zero-value `Registrar`;
 - a nil or nameless tool, or a nil handler;
-- a nil or invalid class;
+- a nil, invalid or foreign class (a type that embeds `Class`);
 - nil annotations, or annotations that do not fit the class;
 - a duplicate tool name, hidden or exposed (the SDK would silently replace the first tool, and a hidden first copy must not change what a later one exposes);
 - `AddTool` or `Toolset` after `Finish`;
