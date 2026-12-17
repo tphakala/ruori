@@ -382,6 +382,29 @@ func TestLintOptions(t *testing.T) {
 		},
 		{"DestructiveWarning() disables the rule", mutated(noWarning), []mcptest.Option{mcptest.DestructiveWarning()}, nil},
 		{
+			"default warning does not take non-destructive for destructive",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This is a non-destructive change." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take nondestructive for destructive",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This is a nondestructive change." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take impermanent for permanent",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID; the change is impermanent." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning takes an inflected word such as permanently",
+			mutated(func(c *clean) { c.del.Description = "Permanently deletes a VLAN by its ID and frees its number." }),
+			nil, nil,
+		},
+		{
 			"TitleIn(TitleTool) with only the annotation title", mutated(func(*clean) {}),
 			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleTool)},
 			[]string{"create_vlan/title", "delete_vlan/title", "list_vlans/title"},

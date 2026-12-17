@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -107,6 +108,25 @@ func normalize(s string) string {
 // both ends.
 func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// containsWordStart reports whether w occurs in s at the start of a word: at
+// the start of s or after a rune that is not a letter, digit or hyphen. The
+// end stays open, so "permanent" matches "permanently" but not "impermanent",
+// and "destructive" does not match "non-destructive".
+func containsWordStart(s, w string) bool {
+	for i := 0; ; {
+		j := strings.Index(s[i:], w)
+		if j < 0 {
+			return false
+		}
+		at := i + j
+		prev, _ := utf8.DecodeLastRuneInString(s[:at])
+		if at == 0 || !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && prev != '-' {
+			return true
+		}
+		i = at + 1
+	}
+}
+
 func annotationTitle(t *mcp.Tool) string {
 	if t.Annotations == nil {
 		return ""
@@ -189,7 +209,7 @@ func checkDestructiveWarning(c *collector, t *mcp.Tool, cfg *config) {
 	}
 	desc := collapseSpace(strings.ToLower(t.Description))
 	for _, group := range cfg.warnGroups {
-		if slices.ContainsFunc(group, func(w string) bool { return strings.Contains(desc, w) }) {
+		if slices.ContainsFunc(group, func(w string) bool { return containsWordStart(desc, w) }) {
 			continue
 		}
 		quoted := make([]string, len(group))

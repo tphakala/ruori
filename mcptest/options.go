@@ -124,8 +124,10 @@ func DefaultDestructiveWarning() [][]string {
 
 // DestructiveWarning requires the description of a destructive tool (not
 // read-only, DestructiveHint true), lowercased and with whitespace collapsed,
-// to contain at least one word from every group. With no groups the rule is
-// off. It lowercases, collapses whitespace in and copies the groups, and
+// to contain at least one word from every group, starting a word: after a
+// rune that is not a letter, digit or hyphen, so "non-destructive" does not
+// count as "destructive" while "permanently" counts as "permanent". With no
+// groups the rule is off. It lowercases, collapses whitespace in and copies the groups, and
 // panics on an empty group or an empty word.
 func DestructiveWarning(groups ...[]string) Option {
 	copied := make([][]string, len(groups))
