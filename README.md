@@ -33,7 +33,7 @@ if err != nil {
 policy.AddTool(r, policy.Read, listHostsTool, func(ctx context.Context, _ *mcp.CallToolRequest, in hostsInput) (*mcp.CallToolResult, any, error) {
 	hosts, err := client.Hosts(ctx, in.Space)
 	if err != nil {
-		return nil, nil, err
+		return data.ErrorResult(err) // the upstream error text stays inside the fence
 	}
 	return data.Result(hosts)
 })
