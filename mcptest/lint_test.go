@@ -285,6 +285,12 @@ func TestLintRules(t *testing.T) {
 			"output",
 		},
 		{
+			"input schema that is not an object",
+			mutated(func(c *clean) { c.read.InputSchema = true }),
+			[]string{"list_vlans/input-schema"},
+			"cannot read the input schema",
+		},
+		{
 			"missing input schema",
 			mutated(func(c *clean) { c.read.InputSchema = nil }),
 			[]string{"list_vlans/input-schema"},
@@ -405,6 +411,12 @@ func TestLintOptions(t *testing.T) {
 		{
 			"OutputSchema(SchemaForbidden)",
 			mutated(func(c *clean) { c.read.OutputSchema = obj(map[string]any{"count": str("Number of VLANs.")}) }),
+			[]mcptest.Option{mcptest.OutputSchema(mcptest.SchemaForbidden)},
+			[]string{"list_vlans/output-schema"},
+		},
+		{
+			"OutputSchema(SchemaForbidden) with a schema that is not an object",
+			mutated(func(c *clean) { c.read.OutputSchema = true }),
 			[]mcptest.Option{mcptest.OutputSchema(mcptest.SchemaForbidden)},
 			[]string{"list_vlans/output-schema"},
 		},

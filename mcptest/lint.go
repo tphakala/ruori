@@ -201,7 +201,8 @@ func checkSchemas(c *collector, t *mcp.Tool, cfg *config) {
 	checkSchema(c, RuleInputSchema, "input", t.InputSchema, cfg.inputDepth, true)
 	switch cfg.outputSchema {
 	case SchemaForbidden:
-		if _, present, _ := readSchema(t.OutputSchema); present {
+		// A schema that cannot be read still exists, so it is not absent.
+		if _, present, err := readSchema(t.OutputSchema); present || err != nil {
 			c.add(RuleOutputSchema, "tool has an output schema")
 		}
 	case SchemaRequired:
