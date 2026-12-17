@@ -158,7 +158,7 @@ linters:
         # gocritic auto-enables its ruleguard check when settings.ruleguard.rules
         # is set. The rules/*.go matchers carry the //go:build ruleguard tag so
         # the normal toolchain ignores them; `go vet -tags ruleguard ./rules/`
-        # compiles them as a canary and `go test ./rules/` runs each matcher
+        # compiles them as a canary and `go test ./rules/rulestest/` runs each matcher
         # against rules/testdata/probe.
         ruleguard:
           # Fail the run when a rule file does not parse or imports a package
