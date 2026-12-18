@@ -3,8 +3,13 @@
 //
 // A fenced output is a one-line note, an opening tag naming the source, the
 // data as compact JSON, and the closing tag, each on its own line. The body
-// always comes from json.Marshal, which escapes "<" and ">" and removes line
-// breaks, so data cannot forge the closing tag.
+// starts as json.Marshal output, which escapes "<", ">", "&" and ASCII control
+// characters; the fence then escapes DEL, Unicode line breaks, format
+// characters (bidi controls, zero-width and tag characters), variation
+// selectors and angle-bracket lookalikes as \uXXXX. The body is one line and
+// the closing tag appears only at its end. A body longer than the fence's limit
+// (DefaultMaxBytes unless changed) is replaced by a truncation marker, see
+// [Fence.WithMaxBytes].
 //
 // A fenced tool returns no structuredContent and declares no output schema:
 // use [Fence.Result] and [Fence.ErrorResult] in a handler whose output type is

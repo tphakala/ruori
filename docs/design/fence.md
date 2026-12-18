@@ -34,7 +34,7 @@ The body starts as `json.Marshal` output. Measured on go1.27.5: `json.Marshal` e
 
 A model does not read bytes, though. It reads NEL (U+0085), bidi controls, zero-width and tag characters, and fullwidth or other angle brackets as structure: a NEL can act as a line break and `\uff1c/untrusted-data\uff1e` reads as a closing tag. `json.Marshal` leaves all of them raw, and DEL (U+007F) too. After marshaling, the fence therefore rewrites as lowercase `\uXXXX` escapes (a surrogate pair above U+FFFF):
 
-- every rune in the Unicode categories Cc (DEL and the C1 controls, NEL among them), Cf (bidi controls U+202A to U+202E and U+2066 to U+2069, zero-width characters, U+FEFF, U+00AD, the tag characters U+E0000 to U+E007F), Zl and Zp;
+- every rune in the Unicode categories Cc (DEL and the C1 controls, NEL among them), Cf (bidi controls U+202A to U+202E and U+2066 to U+2069, zero-width characters, U+FEFF, U+00AD, the tag characters U+E0001 and U+E0020 to U+E007F), Zl and Zp;
 - the variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF;
 - a closed list of angle-bracket lookalikes: U+02C2, U+02C3, U+1433, U+1438, U+2039, U+203A, U+2329, U+232A, U+276C to U+2771, U+27E8 to U+27EB, U+29FC, U+29FD, U+3008 to U+300B, U+FE64, U+FE65, U+FF1C, U+FF1E. The guillemets U+00AB and U+00BB stay raw because they are ordinary quotation marks.
 
