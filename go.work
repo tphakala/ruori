@@ -1,9 +1,0 @@
-go 1.27
-
-// golangci-lint's ruleguard loader resolves the DSL import of rules/*.go
-// through this workspace. Without it the lint run fails with a ruleguard init
-// error, because ruori's own go.mod does not require the DSL.
-use (
-	.
-	./rules
-)

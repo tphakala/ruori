@@ -86,8 +86,6 @@ jobs:
           go-version-file: go.mod
           check-latest: true
       - name: Test against the newest go-sdk
-        env:
-          GOWORK: 'off'
         run: |
           cp go.mod go.sum "$RUNNER_TEMP/"
           go get -modfile="$RUNNER_TEMP/go.mod" github.com/modelcontextprotocol/go-sdk@latest
@@ -120,16 +118,28 @@ jobs:
           install-only: true
       - name: Verify the linter configuration
         run: golangci-lint config verify
-      - name: Lint
+      - name: Vet the rules module
+        working-directory: rules
+        run: go vet -tags ruleguard ./...
+      - name: Lint the rules module
+        working-directory: rules
         run: golangci-lint run
-      - name: Compile the ruleguard matchers
-        run: go vet -tags ruleguard ./rules/
-      # The probe test skips when golangci-lint is missing or not the pinned
+      # The probe tests skip when golangci-lint is missing or not the pinned
       # version; GOLANGCI_LINT_REQUIRED turns that skip into a failure here.
-      - name: Check every ruleguard matcher fires on its probe
+      - name: Check every ruleguard matcher fires and the depguard rule rejects its probe
+        working-directory: rules
         env:
           GOLANGCI_LINT_REQUIRED: '1'
-        run: go test -count=1 ./rules/rulestest/
+        run: go test -count=1 ./rulestest/
+      # Only the root lint needs a workspace: golangci-lint 2.16.0's ruleguard
+      # loader resolves the DSL import of rules/*.go through it. The steps above run
+      # before it exists, so they prove the rules module stands alone. go.work
+      # is not committed (module zips carry every tracked file), and this step
+      # fails if one is.
+      - name: Create the Go workspace
+        run: go work init . ./rules
+      - name: Lint
+        run: golangci-lint run
 
   tidy:
     name: Tidy
