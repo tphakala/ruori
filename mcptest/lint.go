@@ -20,6 +20,7 @@ const (
 	RuleTitle              = "title"
 	RuleDescription        = "description"
 	RuleHints              = "hints"
+	RuleDestructiveName    = "destructive-name"
 	RuleDestructiveWarning = "destructive-warning"
 	RuleInputSchema        = "input-schema"
 	RuleOutputSchema       = "output-schema"
@@ -60,6 +61,7 @@ func Lint(tools []*mcp.Tool, opts ...Option) []Finding {
 		checkTitle(c, t, cfg)
 		checkDescription(c, t, cfg)
 		checkHints(c, t, cfg)
+		checkDestructiveName(c, t, cfg)
 		checkDestructiveWarning(c, t, cfg)
 		checkSchemas(c, t, cfg)
 		if cfg.siblingMention && len(tools) > 1 && !mentionsSibling(t, tools) {
@@ -108,10 +110,25 @@ func normalize(s string) string {
 // both ends.
 func collapseSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// containsWordStart reports whether w occurs in s at the start of a word: at
-// the start of s or after a rune that is not a letter, digit or hyphen. The
-// end stays open, so "permanent" matches "permanently" but not "impermanent",
-// and "destructive" does not match "non-destructive".
+var nameSeparators = strings.NewReplacer("-", "_", ".", "_")
+
+// nameKey lowercases s and reads "-" and "." as "_", so "Delete.Host" and
+// "delete_host" compare equal.
+func nameKey(s string) string { return nameSeparators.Replace(strings.ToLower(s)) }
+
+// negationWindow is how many whitespace-separated words before a match can
+// negate it.
+const negationWindow = 2
+
+// containsWordStart reports whether w occurs in s, which must be lowercase, at
+// the start of a word and not negated. A word starts at the start of s or
+// after a rune that is not a letter, a digit, a hyphen (see [isHyphen]) or a
+// format character (Unicode category Cf), so "destructive" does not match
+// "non-destructive" or a soft hyphen before it, while an en or em dash
+// separates words. The end stays open, so "permanent" matches "permanently"
+// but not "impermanent". A match preceded by a negator is skipped (see
+// [negated]). This is a presence check with a short negation window, not a
+// reading of the sentence.
 func containsWordStart(s, w string) bool {
 	for i := 0; ; {
 		j := strings.Index(s[i:], w)
@@ -120,11 +137,54 @@ func containsWordStart(s, w string) bool {
 		}
 		at := i + j
 		prev, _ := utf8.DecodeLastRuneInString(s[:at])
-		if at == 0 || !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && prev != '-' {
+		if (at == 0 || !joinsWord(prev)) && !negated(s[:at]) {
 			return true
 		}
 		i = at + 1
 	}
+}
+
+// joinsWord reports whether r, directly before a match, makes the match the
+// tail of a longer word.
+func joinsWord(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || isHyphen(r) || unicode.Is(unicode.Cf, r)
+}
+
+// isHyphen reports whether r is a hyphen that joins the words around it:
+// U+002D, U+2010 HYPHEN, U+2011 NON-BREAKING HYPHEN, U+FE63 SMALL HYPHEN-MINUS
+// or U+FF0D FULLWIDTH HYPHEN-MINUS. En and em dashes are not hyphens.
+func isHyphen(r rune) bool {
+	switch r {
+	case '-', '\u2010', '\u2011', '\ufe63', '\uff0d':
+		return true
+	}
+	return false
+}
+
+// negated reports whether one of the last [negationWindow] whitespace-separated
+// words of before is a negator. The window stops at a word that ends a
+// sentence, which it does not include.
+func negated(before string) bool {
+	words := strings.Fields(before)
+	for i := len(words) - 1; i >= 0 && i >= len(words)-negationWindow; i-- {
+		if strings.ContainsRune(".;:!?", rune(words[i][len(words[i])-1])) {
+			return false
+		}
+		if isNegator(strings.TrimFunc(words[i], unicode.IsPunct)) {
+			return true
+		}
+	}
+	return false
+}
+
+// isNegator reports whether word is "not", "no", "never", "non" or ends in
+// "n't" (with an ASCII or a right single quotation mark apostrophe).
+func isNegator(word string) bool {
+	switch word {
+	case "not", "no", "never", "non":
+		return true
+	}
+	return strings.HasSuffix(word, "n't") || strings.HasSuffix(word, "n\u2019t")
 }
 
 func annotationTitle(t *mcp.Tool) string {
@@ -199,6 +259,20 @@ func checkHints(c *collector, t *mcp.Tool, cfg *config) {
 		c.add(RuleHints, "DestructiveHint must be unset on a read-only tool")
 	case cfg.readDestructive == HintFalse && a.DestructiveHint == nil:
 		c.add(RuleHints, "DestructiveHint must be false on a read-only tool, not unset")
+	}
+}
+
+func checkDestructiveName(c *collector, t *mcp.Tool, cfg *config) {
+	a := t.Annotations
+	if a == nil || a.DestructiveHint != nil && *a.DestructiveHint {
+		return
+	}
+	name := nameKey(t.Name)
+	for _, prefix := range cfg.namePrefixes {
+		if strings.HasPrefix(name, prefix) {
+			c.add(RuleDestructiveName, "name starts with %q but DestructiveHint is not true", prefix)
+			return
+		}
 	}
 }
 

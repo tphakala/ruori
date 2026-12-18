@@ -188,6 +188,47 @@ func TestLintRules(t *testing.T) {
 			"destructive",
 		},
 		{
+			"destructive name with DestructiveHint false",
+			mutated(func(c *clean) { c.write.Name = "purge_records" }),
+			[]string{"purge_records/destructive-name"},
+			"purge_",
+		},
+		{
+			"destructive name with DestructiveHint unset",
+			mutated(func(c *clean) { c.write.Name, c.write.Annotations.DestructiveHint = "purge_records", nil }),
+			[]string{"purge_records/destructive-name", "purge_records/hints"},
+			"",
+		},
+		{
+			"destructive name on a read-only tool",
+			mutated(func(c *clean) { c.read.Name = "delete_cache" }),
+			[]string{"delete_cache/destructive-name"},
+			"",
+		},
+		{
+			"destructive name with a hyphen separator",
+			mutated(func(c *clean) { c.write.Name = "remove-host" }),
+			[]string{"remove-host/destructive-name"},
+			"",
+		},
+		{
+			"destructive name with a dot separator and capitals",
+			mutated(func(c *clean) { c.write.Name = "Delete.Host" }),
+			[]string{"Delete.Host/destructive-name"},
+			"",
+		},
+		{
+			"name that only contains a destructive word",
+			mutated(func(c *clean) { c.read.Name = "list_deleted_hosts" }),
+			nil, "",
+		},
+		{
+			"destructive name with nil annotations only reports the annotations",
+			mutated(func(c *clean) { c.write.Name, c.write.Title, c.write.Annotations = "delete_x", "Remove an item", nil }),
+			[]string{"delete_x/annotations"},
+			"",
+		},
+		{
 			"undocumented top-level input property",
 			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"space": str("")}) }),
 			[]string{"list_vlans/input-schema"},
@@ -437,6 +478,68 @@ func TestLintOptions(t *testing.T) {
 			mutated(func(c *clean) { c.del.Description = "Deletes VLAN 42 by its ID, a v2destructive call in old tooling." }),
 			nil,
 			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a hyphenated non before the word",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This change is non\u2010destructive." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a soft hyphen as a word break",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This change is non\u00addestructive." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a negated word",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This is not destructive in any way." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take never permanent",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID; the change is never permanent." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a contraction with a curly apostrophe",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This isn\u2019t destructive." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a negator two tokens back",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID; in no way destructive." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning takes a negator three tokens back",
+			mutated(func(c *clean) {
+				c.del.Description = "Deletes a VLAN by its ID. This change is not reversible and cannot be undone."
+			}),
+			nil,
+			nil,
+		},
+		{
+			"default warning takes a word after a hyphenated compound",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN (non-reversible, destructive)." }),
+			nil,
+			nil,
+		},
+		{
+			"default warning takes a word after a negated sentence",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID if not used. Destructive." }),
+			nil,
+			nil,
+		},
+		{
+			"default warning takes a word after an em dash",
+			mutated(func(c *clean) { c.del.Description = "Deletes VLAN 42\u2014destructive and permanent." }),
+			nil,
+			nil,
 		},
 		{
 			"TitleIn(TitleTool) with only the annotation title", mutated(func(*clean) {}),
@@ -704,6 +807,60 @@ func TestLintOptions(t *testing.T) {
 			nil,
 		},
 		{
+			"DestructiveNamePrefixes() disables the name rule",
+			mutated(func(c *clean) { c.write.Name = "purge_records" }),
+			[]mcptest.Option{mcptest.DestructiveNamePrefixes()},
+			nil,
+		},
+		{
+			"DestructiveNamePrefixes replaces the defaults",
+			mutated(func(c *clean) { c.write.Name, c.read.Name = "ipam_delete_host", "delete_x" }),
+			[]mcptest.Option{mcptest.DestructiveNamePrefixes("ipam_delete_")},
+			[]string{"ipam_delete_host/destructive-name"},
+		},
+		{
+			"DestructiveNamePrefixes reads separators and case like a name",
+			mutated(func(c *clean) { c.write.Name, c.read.Name = "delete_host", "delete-host" }),
+			[]mcptest.Option{mcptest.DestructiveNamePrefixes("Delete-")},
+			[]string{"delete-host/destructive-name", "delete_host/destructive-name"},
+		},
+		{
+			"ExpectNames matching the set", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectNames("list_vlans", "create_vlan", "delete_vlan")},
+			nil,
+		},
+		{
+			"ExpectNames with an unexpected tool", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectNames("list_vlans", "create_vlan")},
+			[]string{"delete_vlan/expected-tools"},
+		},
+		{
+			"ExpectNames with a missing tool", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectNames("list_vlans", "create_vlan", "delete_vlan", "restore_vlan")},
+			[]string{"restore_vlan/expected-tools"},
+		},
+		{
+			"ExpectNames checks presence only", mutated(func(c *clean) { c.read.Annotations.IdempotentHint = true }),
+			[]mcptest.Option{mcptest.ExpectNames("list_vlans", "create_vlan", "delete_vlan")},
+			nil,
+		},
+		{
+			"ExpectNames() accepts an empty list",
+			func() []*mcp.Tool { return nil },
+			[]mcptest.Option{mcptest.ExpectNames()},
+			nil,
+		},
+		{
+			"ExpectNames replaces an earlier ExpectTools", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectTools(expected()), mcptest.ExpectNames("list_vlans")},
+			[]string{"create_vlan/expected-tools", "delete_vlan/expected-tools"},
+		},
+		{
+			"ExpectTools replaces an earlier ExpectNames", mutated(func(*clean) {}),
+			[]mcptest.Option{mcptest.ExpectNames("list_vlans"), mcptest.ExpectTools(expected())},
+			nil,
+		},
+		{
 			"Check returning an error", mutated(func(*clean) {}),
 			[]mcptest.Option{mcptest.Check("house-rule", func(tool *mcp.Tool) error {
 				if tool.Name == "create_vlan" {
@@ -925,6 +1082,30 @@ func TestDestructiveWarningCopiesGroups(t *testing.T) {
 	}
 }
 
+func TestDefaultDestructiveNamePrefixes(t *testing.T) {
+	want := []string{
+		"delete_", "remove_", "purge_", "drop_", "reset_",
+		"destroy_", "erase_", "wipe_", "truncate_", "revoke_",
+	}
+	got := mcptest.DefaultDestructiveNamePrefixes()
+	if !slices.Equal(got, want) {
+		t.Fatalf("DefaultDestructiveNamePrefixes() = %q, want %q", got, want)
+	}
+	got[0] = "changed"
+	if again := mcptest.DefaultDestructiveNamePrefixes(); !slices.Equal(again, want) {
+		t.Fatalf("a caller's edit reached the default: %q", again)
+	}
+}
+
+func TestDestructiveNamePrefixesCopiesPrefixes(t *testing.T) {
+	prefixes := []string{"purge_"}
+	opt := mcptest.DestructiveNamePrefixes(prefixes...)
+	prefixes[0] = "zzz_"
+	tools := newClean().list()
+	tools[1].Name = "purge_records"
+	assertKeys(t, mcptest.Lint(tools, opt), []string{"purge_records/destructive-name"})
+}
+
 func TestOptionConstructorsPanic(t *testing.T) {
 	noop := func(*mcp.Tool) error { return nil }
 	noopSet := func([]*mcp.Tool) error { return nil }
@@ -933,6 +1114,7 @@ func TestOptionConstructorsPanic(t *testing.T) {
 		"DestructiveWarning empty group": func() { mcptest.DestructiveWarning([]string{"a"}, nil) },
 		"DestructiveWarning empty word":  func() { mcptest.DestructiveWarning([]string{""}) },
 		"DestructiveWarning blank word":  func() { mcptest.DestructiveWarning([]string{" \n"}) },
+		"DestructiveNamePrefixes empty":  func() { mcptest.DestructiveNamePrefixes("delete_", "") },
 		"TitleIn":                        func() { mcptest.TitleIn(mcptest.TitleRule(9)) },
 		"ReadDestructiveHint":            func() { mcptest.ReadDestructiveHint(mcptest.HintRule(9)) },
 		"OutputSchema":                   func() { mcptest.OutputSchema(mcptest.SchemaRule(9)) },

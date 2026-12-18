@@ -26,7 +26,8 @@ Normalization for title and description comparisons: lowercase, replace `_`, `-`
 | `title` | A title is required, in `Tool.Title` or `Annotations.Title` (`TitleIn` narrows that). A title that equals the name after normalization is a finding. With nil annotations and `TitleIn(TitleAnnotations)` the result is a title finding, never a nil dereference. |
 | `description` | Non-empty, at least 40 runes after trimming, and not equal after normalization to the name or either title. A description that restates the name or a title gets that finding only, not also a length finding. |
 | `hints` | `OpenWorldHint` must be set. A tool with `ReadOnlyHint` false must set `DestructiveHint`. A read tool with `DestructiveHint` true is a finding. |
-| `destructive-warning` | A non-read tool with `DestructiveHint` true must name the danger in its description: the lowercased description, with whitespace collapsed, must contain at least one word from every group, starting a word (after a rune that is not a letter, digit or hyphen), so `non-destructive` does not count as `destructive` and `permanently` counts as `permanent`. The default is one group: `destructive`, `cannot be undone`, `irreversible`, `permanent`. |
+| `destructive-name` | A tool with annotations whose `DestructiveHint` is unset or false must not have a name that, lowercased with `-` and `.` read as `_`, starts with a destructive prefix. The defaults are `delete_`, `remove_`, `purge_`, `drop_`, `reset_`, `destroy_`, `erase_`, `wipe_`, `truncate_` and `revoke_`. A read-only tool named `delete_x` is a finding too, because its name contradicts its hints. Nil annotations are skipped (the `annotations` rule reports them). |
+| `destructive-warning` | A non-read tool with `DestructiveHint` true must name the danger in its description: the lowercased description, with whitespace collapsed, must contain at least one word from every group, starting a word (at the start, or after a rune that is not a letter, a digit, a hyphen (`-`, U+2010, U+2011, U+FE63, U+FF0D) or a format character such as the soft hyphen), so `non-destructive` does not count as `destructive` and `permanently` counts as `permanent`. En and em dashes separate words. A match preceded by `not`, `no`, `never`, `non` or a word ending in `n't` within the two words before it does not count, and the window stops at a word ending in `.`, `;`, `:`, `!` or `?`. The default is one group: `destructive`, `cannot be undone`, `irreversible`, `permanent`. |
 | `input-schema` | The schema must exist, and every property must have a non-empty `description`, at every depth. |
 | `output-schema` | When a schema is present, the properties at the top level must have descriptions. Presence follows `OutputSchema`. |
 | `enum-leak` | The marshaled input or output schema must not contain `enum=`, which is how a description that lists the enum values by hand leaks into a schema. |
@@ -41,20 +42,22 @@ The output default is the top level because servers that wrap generated types ha
 |---|---|
 | `MinDescriptionLength(n)` | A different length floor. solidserver-mcp uses 200 (`tools/quality_test.go`). |
 | `DestructiveWarning(groups...)` | A different warning rule. solidserver-mcp needs `destructive`, plus either `cannot be undone` or `permanent`, which is two groups: `DestructiveWarning([]string{"destructive"}, []string{"cannot be undone", "permanent"})`. With no groups the rule is off. `DefaultDestructiveWarning()` returns a copy of the default for a caller that wants to extend it. |
+| `DestructiveNamePrefixes(prefixes...)` | Different name prefixes for the `destructive-name` rule. The prefixes are lowercased and read `-` and `.` as `_`, like the name. With no prefixes the rule is off. `DefaultDestructiveNamePrefixes()` returns a copy of the defaults for a caller that wants to extend them. |
 | `TitleIn(r)` | Servers that keep the title in `Tool.Title` (`TitleTool`) or in `Annotations.Title` (`TitleAnnotations`). The default accepts either. |
 | `ReadDestructiveHint(r)` | How a read tool sets `DestructiveHint`: any value but true (`HintAny`, the default), left unset (`HintUnset`) or explicitly false (`HintFalse`). The sibling servers differ here (see `docs/plan.md`). |
 | `OutputSchema(r)` | Whether a tool must (`SchemaRequired`), may (`SchemaOptional`, the default) or must not (`SchemaForbidden`) have an output schema. `SchemaForbidden` fits a server whose tools are all fenced (see `docs/design/fence.md`). |
 | `InputDescriptions(d)`, `OutputDescriptions(d)` | How deep property descriptions are required: `DescriptionsOff`, `DescriptionsTopLevel` (the root object's properties only) or `DescriptionsAll`. Defaults: input all, output top level. |
 | `RequireSiblingMention()` | solidserver-mcp's rule that each description names a sibling tool to use instead. |
 | `ExpectTools(want)` | An exact tool set: one finding per missing name, per unexpected name and per hint that differs from the expected annotations. A nil value for a name means presence only. |
+| `ExpectNames(names...)` | An exact tool set by name, for example the names a registrar exposes: `ExpectTools` with a nil value for every name. `ExpectNames` and `ExpectTools` replace each other, and the last one wins. |
 | `Check(rule, fn)` | A per-tool house rule (a suffix marker, a ban on dashes in descriptions, a property every tool must have). A non-nil error is a finding under the given rule name. |
 | `CheckSet(rule, fn)` | A set-level house rule, such as a minimum tool count. A non-nil error is a finding with an empty `Tool`. |
 
-Option constructors panic on an out-of-range enum value, a negative length, an empty warning group or word, an empty rule name and a nil function. They are programmer errors in a test file.
+Option constructors panic on an out-of-range enum value, a negative length, an empty warning group or word, an empty name prefix, an empty rule name and a nil function. They are programmer errors in a test file.
 
 Which sibling rules map where is a reading of those repositories' tests and is NOT MEASURED here, except for solidserver-mcp's, which this note was written against. The first adopter checks the mapping by running `AssertTools` with the options its own test implies.
 
-The default warning group will probably fail a server whose delete tools describe themselves as "deletes the host" without one of the default words, and another server's cancel tool (NOT MEASURED). Those servers opt out with `DestructiveWarning()` (no groups) or pass their own groups.
+The default warning group will probably fail a server whose delete tools describe themselves as "deletes the host" without one of the default words, and another server's cancel tool (NOT MEASURED). Those servers opt out with `DestructiveWarning()` (no groups) or pass their own groups. The name rule opts out the same way with `DestructiveNamePrefixes()`.
 
 ## Schema walk
 
@@ -67,5 +70,9 @@ A description mentions another tool only as a whole word. The rune before the na
 ## Limits
 
 - `ReadOnlyHint` and `IdempotentHint` are plain bools on `mcp.ToolAnnotations`, so unset and false cannot be told apart. `ExpectTools` compares them as bools; only `DestructiveHint` and `OpenWorldHint` can be unset.
+- The name rule matches prefixes only. Camel case names (`deleteHost`) and namespaced names (`ipam_delete_host`) do not match the defaults; a server passes its own prefixes.
+- The warning rule is a presence check with a two-word negation window, not a reading of the sentence. "Not only destructive" counts as negated, and a negator more than two words back is missed.
+- The output schema rule sees only the listed schema, not what a handler returns, so it cannot detect a handler that returns a non-nil output next to fenced text.
+- `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
 - Tool names are not checked: go-sdk v1.8.0 only logs an invalid name at registration (`mcp/server.go:316-318`), and a name's style is a house rule (`Check`).
 - Schemas are checked for descriptions and the `enum=` leak, not for validity.

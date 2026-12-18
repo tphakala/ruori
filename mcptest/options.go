@@ -82,6 +82,7 @@ type setCheck struct {
 type config struct {
 	minDescription  int
 	warnGroups      [][]string
+	namePrefixes    []string
 	title           TitleRule
 	readDestructive HintRule
 	outputSchema    SchemaRule
@@ -98,6 +99,7 @@ func newConfig(opts []Option) *config {
 	c := &config{
 		minDescription: DefaultMinDescriptionLength,
 		warnGroups:     DefaultDestructiveWarning(),
+		namePrefixes:   DefaultDestructiveNamePrefixes(),
 		inputDepth:     DescriptionsAll,
 		outputDepth:    DescriptionsTopLevel,
 	}
@@ -124,11 +126,21 @@ func DefaultDestructiveWarning() [][]string {
 
 // DestructiveWarning requires the description of a destructive tool (not
 // read-only, DestructiveHint true), lowercased and with whitespace collapsed,
-// to contain at least one word from every group, starting a word: after a
-// rune that is not a letter, digit or hyphen, so "non-destructive" does not
-// count as "destructive" while "permanently" counts as "permanent". With no
-// groups the rule is off. It lowercases, collapses whitespace in and copies the groups, and
-// panics on an empty group or an empty word.
+// to contain at least one word from every group, starting a word. A word
+// starts at the beginning of the description or after a rune that is not a
+// letter, a digit, a hyphen (U+002D, U+2010, U+2011, U+FE63 or U+FF0D) or a
+// format character (Unicode category Cf, such as the soft hyphen and the
+// zero-width characters), so "non-destructive" does not count as "destructive"
+// while "permanently" counts as "permanent". En and em dashes separate words.
+// A match does not count when "not", "no", "never", "non" or a word ending in
+// "n't" is one of the two whitespace-separated words before it, with
+// surrounding punctuation ignored; the window stops at a word that ends a
+// sentence (a trailing ".", ";", ":", "!" or "?"). So "This is not
+// destructive" does not count, while "not used. Destructive" does. The rule is
+// a presence check with that short negation window, not a reading of the
+// sentence. With no groups the rule is off. It lowercases, collapses
+// whitespace in and copies the groups, and panics on an empty group or an
+// empty word.
 func DestructiveWarning(groups ...[]string) Option {
 	copied := make([][]string, len(groups))
 	for i, g := range groups {
@@ -144,6 +156,36 @@ func DestructiveWarning(groups ...[]string) Option {
 		}
 	}
 	return func(c *config) { c.warnGroups = copied }
+}
+
+// DefaultDestructiveNamePrefixes returns a new copy of the default name
+// prefixes: "delete_", "remove_", "purge_", "drop_", "reset_", "destroy_",
+// "erase_", "wipe_", "truncate_" and "revoke_".
+func DefaultDestructiveNamePrefixes() []string {
+	return []string{
+		"delete_", "remove_", "purge_", "drop_", "reset_",
+		"destroy_", "erase_", "wipe_", "truncate_", "revoke_",
+	}
+}
+
+// DestructiveNamePrefixes sets the name prefixes that mark a tool as
+// destructive. A tool with annotations whose DestructiveHint is unset or false
+// is a finding when its name, lowercased with "-" and "." read as "_", starts
+// with one of them; a read-only tool is not exempt. A tool with nil
+// annotations is left to the annotations rule. Camel case names ("deleteHost")
+// and names with a leading namespace ("ipam_delete_host") do not match the
+// defaults; pass the prefixes the server uses. With no prefixes the rule is
+// off. It lowercases the prefixes, reads "-" and "." in them as "_" like the
+// name, copies them, and panics on an empty one.
+func DestructiveNamePrefixes(prefixes ...string) Option {
+	copied := make([]string, len(prefixes))
+	for i, p := range prefixes {
+		if p == "" {
+			panic(fmt.Sprintf("mcptest: DestructiveNamePrefixes: prefix %d is empty", i))
+		}
+		copied[i] = nameKey(p)
+	}
+	return func(c *config) { c.namePrefixes = copied }
 }
 
 // TitleIn sets where a tool's title may be. It panics on an unknown rule.
@@ -164,7 +206,9 @@ func ReadDestructiveHint(r HintRule) Option {
 }
 
 // OutputSchema sets whether tools must have an output schema. It panics on an
-// unknown rule.
+// unknown rule. The rule sees only the listed schema, not what a handler
+// returns at run time, so it cannot detect a handler that returns a non-nil
+// output next to fenced text.
 func OutputSchema(r SchemaRule) Option {
 	if r > SchemaForbidden {
 		panic(fmt.Sprintf("mcptest: OutputSchema: unknown SchemaRule %d", r))
@@ -223,6 +267,18 @@ func ExpectTools(want map[string]*mcp.ToolAnnotations) Option {
 		c.expect = copied
 		c.hasExpect = true
 	}
+}
+
+// ExpectNames requires the listed tools to be exactly names, for example the
+// names policy.Registrar.Exposed returns. It is [ExpectTools] with a nil value for
+// each name, so it checks presence only, and no names expects no tools.
+// ExpectNames and ExpectTools replace each other: the last one wins.
+func ExpectNames(names ...string) Option {
+	want := make(map[string]*mcp.ToolAnnotations, len(names))
+	for _, name := range names {
+		want[name] = nil
+	}
+	return ExpectTools(want)
 }
 
 // Check adds a per-tool rule. A non-nil error from fn becomes a finding under
