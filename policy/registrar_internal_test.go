@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/fence"
 )
 
 // lockProbe is the writer behind a server's logger. On every write it records
@@ -30,7 +32,7 @@ func (p *lockProbe) Write(b []byte) (int, error) {
 // logger that reaches back into the registrar (Finish takes the write lock)
 // would deadlock if Install still held the registry lock there.
 func TestInstallCallsIntoTheServerWithoutTheLock(t *testing.T) {
-	r, err := NewRegistrar(&Policy{Classes: []Class{Read}})
+	r, err := NewRegistrar(&Policy{Classes: []Class{Read}}, fence.MustNew("internal", ""))
 	if err != nil {
 		t.Fatalf("NewRegistrar: %v", err)
 	}

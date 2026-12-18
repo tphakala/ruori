@@ -16,7 +16,8 @@
 // any, and return the nil out they give. See docs/design/fence.md.
 //
 // A handler's error reaches the client as text, so [Fence.Middleware] fences
-// it: installed on a server, it fences the text of every handler error, of an
+// it: installed on a server (policy.Registrar.Install does that for every
+// server it installs on), it fences the text of every handler error, of an
 // error result and of a request that fails, unless the error is a
 // [*RefusalError] (build one with [Refuse]), a [*MarshalError] or a bare
 // go-sdk jsonrpc.Error, whose own text is the server's. It also removes the

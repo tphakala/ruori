@@ -9,26 +9,29 @@ A server that exposes tools to a model should expose only the tools its operator
 - every tool is registered with an explicit class, and its annotations are checked against the class when it is registered;
 - a `Policy` (classes, toolsets, allow and deny lists) decides which tools are exposed;
 - the allowed tools are installed on a server, and the others never reach it, so `tools/list` does not show them and a call to one is an unknown-tool error;
-- `Install` seals the server, so a tool added to it some other way is neither listed nor callable.
+- `Install` seals the server, so a tool added to it some other way under a name the policy does not expose is neither listed nor callable;
+- `Install` also makes the server fence the errors it returns, except the server's own words (a `fence.Refuse` refusal, a fence marshal error, a bare protocol error), so upstream text in an error reaches the client as data.
 
 ## Flow: collect, validate, install
 
 The `Registrar` holds no server. `mcp.ServerOptions` is fixed when the server is created (go-sdk v1.8.0 `mcp/server.go:46`, the `opts` field), so a server's instructions must be known before `mcp.NewServer`, and a server that builds one `*mcp.Server` per HTTP request needs one registrar that serves many servers.
 
-1. `NewRegistrar(p)` takes the policy by pointer, validates it and copies its slices. `Policy` is 96 bytes, above the 80 bytes the project's linter allows for a value parameter, so `Validate`, `String` and `NewRegistrar` take a `*Policy`, and a nil policy is an error.
+1. `NewRegistrar(p, f)` takes the policy by pointer, validates it and copies its slices, and takes the `*fence.Fence` the server's errors are fenced with. `Policy` is 96 bytes, above the 80 bytes the project's linter allows for a value parameter, so `Validate`, `String` and `NewRegistrar` take a `*Policy`, and a nil policy is an error. A nil or zero-value fence panics (see "Fencing handler errors").
 2. `AddTool` (once per tool) runs ruori's checks (the name must be a valid tool name), derives the tool's schemas through the SDK on a private shadow server that uses the registrar's schema cache and keeps the tool, decides whether the tool is exposed, and keeps a copy of the tool, its class and an installer for it when it is exposed.
 3. `Finish` checks every name in `Allow`, `Deny` and `Toolsets` against the full set that was offered, and returns every unknown name in one error.
 4. `Exposed`, `Hidden` and `IsExposed` report the decision, so the server can build its instructions and prompt list. `ClassOf` returns the class a tool was declared with, `Tools` lists every registered tool (hidden ones too) with its derived schemas, for a test, and `SchemaCache` returns the cache the schemas were derived with.
-5. `Install(s)` seals `s` and adds every exposed tool to it. It can be called any number of times, concurrently, for different servers, and more than once for one server.
+5. `Install(s)` seals `s`, makes it fence its errors, and adds every exposed tool to it. It can be called any number of times, concurrently, for different servers, and more than once for one server.
 
 ```go
-r, err := policy.NewRegistrar(&policy.Policy{Classes: access.Classes()})
+p := &policy.Policy{Classes: access.Classes()}
+r, err := policy.NewRegistrar(p, data) // data is the server's *fence.Fence
 // handle err
 policy.AddTool(r, policy.Read, listTool, listHandler)
 policy.AddTool(r.Toolset("ipam"), policy.Delete, deleteTool, deleteHandler)
 if err := r.Finish(); err != nil {
 	// fail startup: a typo in a deny list must not expose a tool
 }
+log.Printf("access policy: %s; exposed %v; hidden %v", p, r.Exposed(), r.Hidden())
 instructions := buildInstructions(r.Exposed())
 s := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instructions, SchemaCache: r.SchemaCache()})
 r.Install(s)
@@ -44,11 +47,25 @@ A tool whose input type is `any` and whose input schema is nil would get a new `
 
 ### The seal, and why no refuse-only mode
 
-With `Install` gated on `Finish`, hidden tools are on no server at all, and the SDK answers a call to one with an unknown-tool error. A gate in front of a hidden handler could not fire, so there is none. The seal is a different check, for the tools the registrar did not install: `Install` adds receiving middleware that rewrites `tools/list` to the names `Exposed()` returns and answers `tools/call` for any other name with the SDK's own unknown-tool error (`mcp/server.go:1007-1011`) without calling the handler. A tool that went onto the server with `mcp.AddTool` or `Server.AddTool`, before or after `Install`, is neither listed nor callable, so the startup log and the instructions built from `Exposed()` describe what the server serves. There is no opt-out and no list of extra names: a tool the server offers goes through `AddTool`.
+With `Install` gated on `Finish`, hidden tools are on no server at all, and the SDK answers a call to one with an unknown-tool error. A gate in front of a hidden handler could not fire, so there is none. The seal is a different check, for the tools the registrar did not install: `Install` adds receiving middleware that rewrites `tools/list` to the names `Exposed()` returns and answers `tools/call` for any other name with the SDK's own unknown-tool error (`mcp/server.go:1007-1011`) without calling the handler. A tool that went onto the server with `mcp.AddTool` or `Server.AddTool`, before or after `Install`, under a name the policy does not expose is neither listed nor callable (one added under an exposed name replaces the registered tool and passes, see Limits), so the startup log and the instructions built from `Exposed()` describe what the server serves. There is no opt-out and no list of extra names: a tool the server offers goes through `AddTool`.
 
 It is not a refuse-only mode. Hidden tools are still not installed, and the seal does not make them listed and refusing; that mode could be added later as a `Policy` field.
 
 The middleware is added after `Finish` has been checked and before any tool, so an `Install` that panics leaves the server untouched. The set of names is frozen when `Finish` succeeds and read without the lock. Installing twice on one server adds the middleware twice, which filters the same set twice.
+
+## Fencing handler errors
+
+go-sdk sends the text of whatever error a handler returns, and an upstream error carries upstream text. `NewRegistrar` takes the `*fence.Fence` the server uses for its data, and `Install` adds that fence's middleware (`(*Fence).Middleware`, see `docs/design/fence.md`) to every server it installs on. The fence is a required argument, so every registrar installs one: a server that returns only local data passes a fence of its own name (`fence.MustNew`), and its errors reach the client fenced like any other. `NewRegistrar` calls `f.Middleware()` once, before it reads the policy, so a nil or zero-value fence panics there, as a programmer error, and the middleware is built once and shared by every server.
+
+`Install` adds both middleware in one call, `s.AddReceivingMiddleware(seal, fenceMW)`, so the seal is the outer one: a call to a hidden name is answered by the seal and does not reach the fence. The order cannot be seen by a client, because the seal's refusal is a bare protocol error and the fence leaves a bare protocol error as it is. Installing twice stacks two fence middleware; the second recognizes the first one's output and leaves it alone.
+
+What a client sees, for every request method on a server `Install` saw, including a resource added to it some other way:
+
+- an error a handler returns, and an error go-sdk writes for a tool call (a bad argument, for one), is fenced text;
+- an error built with `fence.Refuse`, and a marshal error from the fence itself, is that error's own text, unfenced, because it names no upstream data;
+- a bare `*jsonrpc.Error` passes unchanged, which is how go-sdk's own protocol errors (an unknown tool, a resource that does not exist) and the seal's refusal reach the client. A `*jsonrpc.Error` inside a wrapper is not trusted: go-sdk's client wraps an upstream server's protocol error that way, so its text is fenced. A handler must not return a bare `*jsonrpc.Error` built from upstream text.
+
+Successful resource contents and prompt messages are the handler's to fence, like a tool result. A handler classifies its errors: an error reply from the upstream API goes to the client as fenced text, and anything else (a transport failure, whose text can hold a URL with a key) is logged and answered with `fence.Refuse` and a message the handler wrote. Which errors are safe to return, and why, is in `docs/design/fence.md`.
 
 ## Classes: open and sealed
 
@@ -116,6 +133,7 @@ The decision uses only the tool's own name, class and toolset and the policy, so
 Panics, all programmer errors that fail at the registration call site:
 
 - a nil or zero-value `Registrar`, for every method including `ClassOf`, `Tools` and `SchemaCache`;
+- a nil or zero-value `*fence.Fence` given to `NewRegistrar`;
 - a nil tool, a nil handler, or a tool name that is not a valid MCP tool name (1 to 128 bytes of ASCII letters, digits, `_`, `-` and `.`, the rule in go-sdk v1.8.0 `mcp/tool.go:163-194`, kept in `internal/toolname` and shared with `mcptest`'s name rules). The SDK only logs an invalid name (`mcp/server.go:316-318`), and names reach `Exposed()`, `Hidden()`, the startup log and server instructions, so `AddTool` refuses one that could carry text into them;
 - a nil, invalid or foreign class (a type that embeds `Class`);
 - nil annotations, or annotations that do not fit the class;
@@ -132,7 +150,7 @@ Errors, which an operator can cause and so are returned:
 
 ## Concurrency
 
-One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool` (including the SDK calls), `Toolset` and `Finish`, the read lock for the queries. `Tools` takes the read lock only to read the shadow server and lists without it. `Install` takes the read lock only to check that `Finish` succeeded and to read the installer list and the exposed set, which cannot change after `Finish`; it adds the seal and the tools to the server without the lock, so code the server runs meanwhile, such as its logger, can call `Finish`, `Install` and the queries without deadlocking. Concurrent `Install` calls for per-request servers do not wait for each other. `AddTool` copies the tool (name, annotations and their pointer hints, `Meta`, `Icons`), so a caller who changes its tool afterwards changes nothing that was checked. Schemas are copied by reference: do not change a tool's schemas after `AddTool`. The `Meta` map is copied one level deep, so its values are shared.
+One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool` (including the SDK calls), `Toolset` and `Finish`, the read lock for the queries. `Tools` takes the read lock only to read the shadow server and lists without it. `Install` takes the read lock only to check that `Finish` succeeded and to read the installer list and the exposed set, which cannot change after `Finish`; it adds the middleware and the tools to the server without the lock, so code the server runs meanwhile, such as its logger, can call `Finish`, `Install` and the queries without deadlocking. Concurrent `Install` calls for per-request servers do not wait for each other. `AddTool` copies the tool (name, annotations and their pointer hints, `Meta`, `Icons`), so a caller who changes its tool afterwards changes nothing that was checked. Schemas are copied by reference: do not change a tool's schemas after `AddTool`. The `Meta` map is copied one level deep, so its values are shared.
 
 ## Invariants
 
@@ -143,18 +161,23 @@ One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool
 5. One registrar serves many servers, concurrently, each with the same exposed set.
 6. New classes never change what an existing `Access` level enables.
 7. On a server `Install` was called for, `tools/list` shows only the names `Exposed()` returns and `tools/call` for any other name gets the SDK's unknown-tool error, whatever put the tool on the server.
-8. `ClassOf`, `Tools` and `SchemaCache` answer the same under every policy, because registration does not depend on it. `Tools` returns the checked copy of each tool, in new values on every call.
+8. On a server `Install` was called for, every error the server returns is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`.
+9. `ClassOf`, `Tools` and `SchemaCache` answer the same under every policy, because registration does not depend on it. `Tools` returns the checked copy of each tool, in new values on every call.
 
 ## Mapping a server onto the policy
 
 A server keeps its own environment variable names. The mappings below are the intended use, and they are NOT MEASURED against those servers' code.
 
-solidserver-mcp: `SOLIDSERVER_ACCESS` goes through `ParseAccess` when it is non-empty, `SOLIDSERVER_READ_ONLY` through `strconv.ParseBool` into a `*bool`, and `ResolveAccess(level, ro, policy.AccessFull)` gives the access level. `SOLIDSERVER_TOOLSETS` becomes `Policy.Toolsets` and `SOLIDSERVER_DISABLED_TOOLS` becomes `Policy.Deny`. At startup the server builds one registrar, registers every toolset (`Register*Tools(r.Toolset("ipam"), ...)`) and the doctor tool on the root, calls `Finish`, builds its instructions from `Exposed()` and filters its prompts with `IsExposed`. Its server factory creates `mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instr})` and calls `r.Install(s)`, so the per-request factory keeps working.
+solidserver-mcp: `SOLIDSERVER_ACCESS` goes through `ParseAccess` when it is non-empty, `SOLIDSERVER_READ_ONLY` through `strconv.ParseBool` into a `*bool`, and `ResolveAccess(level, ro, policy.AccessFull)` gives the access level. `SOLIDSERVER_TOOLSETS` becomes `Policy.Toolsets` and `SOLIDSERVER_DISABLED_TOOLS` becomes `Policy.Deny`. At startup the server builds one registrar with its fence, registers every toolset (`Register*Tools(r.Toolset("ipam"), ...)`) and the doctor tool on the root, calls `Finish`, builds its instructions from `Exposed()` and filters its prompts with `IsExposed`. Its server factory creates `mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instr, SchemaCache: r.SchemaCache()})` and calls `r.Install(s)`, so the per-request factory keeps working.
+
+A new server passes `AccessRead` as the default of `ResolveAccess`, so an unset environment exposes no write or delete tool. solidserver-mcp passes `AccessFull` to keep existing deployments working, so it logs `Policy.String()` and `Hidden()` at startup; the log is what makes a full default visible.
 
 centreon-mcp-go: it defines `operate`, `apply` and `admin` with `policy.Custom` on the base that matches their annotations, and parses `MCP_SCOPES` with `policy.ParseClass(s, operate, apply, admin)`. The conflict between `MCP_READ_ONLY` and `MCP_SCOPES` is that server's own rule, because it depends on its environment grammar: read-only set together with any classes other than exactly `[Read]` is a conflict.
 
 ## Limits
 
+- There is no per-call confirmation. A `Delete` tool the policy exposes runs whenever a client calls it, and confirmation rests on the client honoring `destructiveHint`. An opt-in per-class confirmation is planned for v0.2.0 (`docs/plan.md`).
+- The fence covers the servers `Install` saw and the errors listed in "Fencing handler errors". Text a server puts inside a bare `*jsonrpc.Error` it builds itself is the server's voice and stays unfenced, and so is the text of successful resource contents and prompt messages, which the handler fences.
 - The seal covers the servers `Install` saw. A server built by a factory that skips `Install` is not sealed; a server's tests catch that with `mcptest.ExpectNames(r.Exposed()...)`, which fails when the listed tools differ from the exposed set. The seal checks names only: a tool added directly under an exposed name replaces the registered tool and passes it, so "what is installed is what was checked" does not hold for such a server.
 - The seal filters each page after the SDK has cut it (`mcp/server.go:979-985`). With a small `PageSize` a page can hold fewer tools than the page size, or none, together with a cursor, and the opaque cursor can carry the name of a tool the seal hid (it holds the last name of the page, `mcp/server.go:261,2179-2192`). A client that follows cursors, as `mcptest.ListTools` does, sees the exposed set. The names of directly added tools belong to the server itself, so the cursor leaks nothing the server did not choose to offer.
 - `Install` adds each tool to the server and the SDK resolves its schema again, unless the server was built with `ServerOptions{SchemaCache: r.SchemaCache()}`, which makes it find the schemas the registrar derived, except a schema given as a map, such as the `{"type":"object"}` schema of a tool whose input type is `any`, which each server resolves itself. A server built per request should pass it.
