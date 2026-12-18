@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,9 +157,7 @@ func TestInstallWithFenceStillSeals(t *testing.T) {
 	if got := direct.n.Load(); got != 0 {
 		t.Errorf("direct handler ran %d times, want 0", got)
 	}
-	for _, name := range listedNames(t, s) {
-		if name == "direct" {
-			t.Errorf("tools/list shows %q", name)
-		}
+	if slices.Contains(listedNames(t, s), "direct") {
+		t.Error(`tools/list shows "direct"`)
 	}
 }
