@@ -18,7 +18,9 @@ var (
 // only the Go type, never the value or the cause, because the cause can quote
 // the rejected value (a json.Number holding text, for one), and an error
 // returned from a handler reaches the client unfenced. [Fence.Middleware] also
-// builds one for a handler error whose Error method panicked. Unwrap returns the
+// builds one for a handler error whose Error method panicked, when it is the
+// first to read the text: go-sdk reads a typed handler's error text itself,
+// before the middleware runs. Unwrap returns the
 // underlying error for server-side logging only.
 type MarshalError struct {
 	// Type is the Go type of the value, as printed by %T.

@@ -53,8 +53,16 @@ func (e *fencedError) Unwrap() error { return e.err }
 //   - An error that holds a [*RefusalError] or a [*MarshalError] becomes an
 //     error result with that error's own text, unfenced; wrapper text is
 //     dropped.
-//   - Any other error becomes an error result with its text fenced. An error
-//     whose Error method panics becomes a [*MarshalError] for its type.
+//   - Any other error becomes an error result with its text fenced. Fencing
+//     does not make an error safe to return: its text still reaches the client
+//     and its model provider, so a transport error that holds a URL with a key
+//     is logged and answered with [Refuse] and a message the handler wrote.
+//   - An error whose Error method panics becomes a [*MarshalError] for its
+//     type, when the middleware is the first to read the text. go-sdk reads a
+//     typed handler's error text itself, in SetError (mcp/protocol.go:337-339,
+//     go-sdk v1.8.0), before the middleware runs, and recovers nothing there
+//     (no recover in go-sdk v1.8.0 mcp/ or internal/jsonrpc2/), so a typed
+//     handler must not return such an error.
 //   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
 //     SetError as the only text, and otherwise has each text block that is not a
 //     fence made by this package fenced, a block over f's body limit included.
