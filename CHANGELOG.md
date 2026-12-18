@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
 ### Fixed
 
 - The module zip no longer contains a `go.work` file. The v0.1.0 zip carried one naming `./rules`, a directory the zip leaves out, so a go command run inside the extracted module failed.
@@ -19,5 +21,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `mcptest`: an in-memory client session helper (`Connect`, `ListTools`) and a tool-quality linter (`Lint`, `AssertTools`). It checks annotations, titles, descriptions, destructive warnings, schema property descriptions and the `enum=` leak. Rules include `destructive-name`, which flags a tool whose name starts like a delete (`DestructiveNamePrefixes`, `DefaultDestructiveNamePrefixes`) but whose `DestructiveHint` is unset or false, and a `destructive-warning` rule that reads hyphens, dashes and negation (`non-destructive`, `not permanent`). Options cover the title field, a read tool's `DestructiveHint`, description length and depth, warning wording, destructive name prefixes, output schemas, sibling references, an exact expected tool set by annotations (`ExpectTools`) or by name (`ExpectNames`, for example the names a registrar exposes), and custom per-tool and set-level checks.
 - `policy`: built-in tool classes `Read`, `Write` and `Delete`, plus `Custom` for server-defined classes on those bases, each with an annotation check (`Check`). Annotation presets `AnnotateRead`, `AnnotateCreate`, `AnnotateUpdate` and `AnnotateDelete`. Access levels `read`, `write` and `full`, and `ResolveAccess` for a legacy read-only flag. `Policy` with classes, toolsets, and allow and deny lists, and its validation. `Registrar` and `AddTool` check every tool at registration; `NewRegistrar` takes the `fence.Fence` of the server; `Finish` validates the policy against the full tool set; `Exposed`, `Hidden` and `IsExposed` report the result before a server exists; `ClassOf`, `Tools` (every registered tool with its derived schemas, for a test) and `SchemaCache` (for a server built per request) answer for every registered tool, hidden ones included; and `Install` adds only the allowed tools to each server, so disallowed tools are absent from `tools/list`. `Install` also seals each server, so a tool added to it some other way under a name the policy does not expose is neither listed nor callable, and adds the fence middleware, so the text of the errors the server returns is fenced unless it is a `fence.Refuse` error, a fence marshal error or a bare protocol error. Registration panics on programmer errors (a class and annotation mismatch, a duplicate name, an invalid tool name, missing annotations, a nil or zero-value fence).
 
-[Unreleased]: https://github.com/tphakala/ruori/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/tphakala/ruori/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/tphakala/ruori/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tphakala/ruori/releases/tag/v0.1.0
