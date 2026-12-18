@@ -71,7 +71,7 @@ A description mentions another tool only as a whole word. The rune before the na
 
 - `ReadOnlyHint` and `IdempotentHint` are plain bools on `mcp.ToolAnnotations`, so unset and false cannot be told apart. `ExpectTools` compares them as bools; only `DestructiveHint` and `OpenWorldHint` can be unset.
 - The name rule matches prefixes only. Camel case names (`deleteHost`) and namespaced names (`ipam_delete_host`) do not match the defaults; a server passes its own prefixes.
-- The warning rule is a presence check with a two-word negation window, not a reading of the sentence. "Not only destructive" counts as negated, and a negator more than two words back is missed.
+- The warning rule is a presence check with a two-word negation window, not a reading of the sentence. "Not only destructive" counts as negated, and a negator more than two words back, or before a comma, is missed.
 - The output schema rule sees only the listed schema, not what a handler returns, so it cannot detect a handler that returns a non-nil output next to fenced text.
 - `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
 - Tool names are not checked: go-sdk v1.8.0 only logs an invalid name at registration (`mcp/server.go:316-318`), and a name's style is a house rule (`Check`).

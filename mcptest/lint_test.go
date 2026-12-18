@@ -206,6 +206,11 @@ func TestLintRules(t *testing.T) {
 			"",
 		},
 		{
+			"namespaced name does not match the default prefixes",
+			mutated(func(c *clean) { c.write.Name, c.read.Name = "ipam_delete_host", "bulk_purge_x" }),
+			nil, "",
+		},
+		{
 			"destructive name with a hyphen separator",
 			mutated(func(c *clean) { c.write.Name = "remove-host" }),
 			[]string{"remove-host/destructive-name"},
@@ -536,6 +541,50 @@ func TestLintOptions(t *testing.T) {
 			nil,
 		},
 		{
+			"default warning does not take a word after a hyphen-minus in a compound",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This is a semi-destructive change." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a word after a hyphen in a compound",
+			mutated(func(c *clean) {
+				c.del.Description = "Deletes a VLAN by its ID. This is a semi\u2010destructive change."
+			}),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a word after a non-breaking hyphen in a compound",
+			mutated(func(c *clean) {
+				c.del.Description = "Deletes a VLAN by its ID. This is a semi\u2011destructive change."
+			}),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a word after a small hyphen-minus in a compound",
+			mutated(func(c *clean) {
+				c.del.Description = "Deletes a VLAN by its ID. This is a semi\ufe63destructive change."
+			}),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take a word after a fullwidth hyphen-minus in a compound",
+			mutated(func(c *clean) {
+				c.del.Description = "Deletes a VLAN by its ID. This is a semi\uff0ddestructive change."
+			}),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
+			"default warning does not take an ASCII contraction negator",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. This isn't destructive." }),
+			nil,
+			[]string{"delete_vlan/destructive-warning"},
+		},
+		{
 			"default warning takes a word after a negated clause and a comma",
 			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. Not reversible, permanent." }),
 			nil,
@@ -549,7 +598,7 @@ func TestLintOptions(t *testing.T) {
 		},
 		{
 			"default warning takes a word after an em dash",
-			mutated(func(c *clean) { c.del.Description = "Deletes VLAN 42\u2014destructive and permanent." }),
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its numeric ID\u2014destructive." }),
 			nil,
 			nil,
 		},
