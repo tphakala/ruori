@@ -57,11 +57,12 @@ func (e *fencedError) Unwrap() error { return e.err }
 //     whose Error method panics becomes a [*MarshalError] for its type.
 //   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
 //     SetError as the only text, and otherwise has each text block that is not a
-//     fence made by this package fenced. Other content types are left as they
-//     are.
+//     fence made by this package fenced, a block over f's body limit included.
+//     Other content types are left as they are.
 //   - A result with a fenced text block loses its structuredContent and the
 //     unfenced text block the SDK adds as a copy of it, so the data reaches the
-//     client once.
+//     client once. An error result with no fenced block keeps the copy as text,
+//     fenced like any other.
 //   - Any other result passes unchanged. A result the handler returned is never
 //     modified; the middleware copies it first.
 //
@@ -187,7 +188,12 @@ func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 		out.Content = []mcp.Content{&mcp.TextContent{Text: own.Error()}}
 		return &out
 	}
-	copyText := structuredText(res.StructuredContent)
+	// The SDK's copy of the structured value is dropped only when a fenced block
+	// remains to carry the data; otherwise it is fenced like any other text.
+	copyText := ""
+	if slices.ContainsFunc(res.Content, f.isFencedBlock) {
+		copyText = structuredText(res.StructuredContent)
+	}
 	out.Content = make([]mcp.Content, 0, len(res.Content))
 	for _, c := range res.Content {
 		tc, ok := c.(*mcp.TextContent)
@@ -244,7 +250,8 @@ func (f *Fence) isFencedBlock(c mcp.Content) bool {
 // isFenced reports whether s is a fence this package could have written: four
 // lines, a note and an opening tag that are f's own or the default note for the
 // source the tag names, a body that is valid JSON without a raw "<", line
-// break, or rune the fence escapes, and the closing tag.
+// break, or rune the fence escapes, no longer than f's body limit, and the
+// closing tag.
 //
 // Any one-line note is not enough: the note sits outside the tags, so accepting
 // one would let upstream text that imitates a fence put an instruction above a
@@ -252,6 +259,9 @@ func (f *Fence) isFencedBlock(c mcp.Content) bool {
 func (f *Fence) isFenced(s string) bool {
 	lines := strings.Split(s, "\n")
 	if len(lines) != fenceLines || lines[3] != closeTag {
+		return false
+	}
+	if f.maxBytes != 0 && len(lines[2]) > f.maxBytes {
 		return false
 	}
 	return f.ownHeader(lines[0], lines[1]) && cleanBody(lines[2])
