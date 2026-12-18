@@ -2,11 +2,13 @@ package policy_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tphakala/ruori/mcptest"
@@ -145,8 +147,8 @@ func TestInstallPanicLeavesServerUntouched(t *testing.T) {
 	}
 }
 
-// The seal passes an error from the listing through as it is: a bad cursor
-// stays an error and does not become an empty list.
+// A bad cursor keeps the SDK's invalid params code when it passes the seal: it
+// does not become an empty list or an error with another code.
 func TestSealPassesListErrorsThrough(t *testing.T) {
 	t.Parallel()
 	r, _ := sealedRegistrar(t, "list_x")
@@ -154,5 +156,9 @@ func TestSealPassesListErrorsThrough(t *testing.T) {
 	res, err := cs.ListTools(t.Context(), &mcp.ListToolsParams{Cursor: "not a cursor"})
 	if err == nil {
 		t.Fatalf("ListTools with a bad cursor = %v, nil; want an error", res)
+	}
+	wire, ok := errors.AsType[*jsonrpc.Error](err)
+	if !ok || wire.Code != jsonrpc.CodeInvalidParams {
+		t.Errorf("ListTools with a bad cursor error = %v, want a JSON-RPC error with code %d", err, jsonrpc.CodeInvalidParams)
 	}
 }
