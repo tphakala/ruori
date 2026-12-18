@@ -20,6 +20,10 @@
 // test, and [Registrar.SchemaCache] is the cache to give a server built per
 // request.
 //
+// [NewRegistrar] takes the fence.Fence of the server, and Install adds its
+// middleware to every server, so the text of an error reaches the client inside
+// the fence unless it is a fence.Refuse error, which is the server's own words.
+//
 // The classes, the exposure decision and the reasons for both are in
 // docs/design/policy.md.
 package policy

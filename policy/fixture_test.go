@@ -8,9 +8,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tphakala/ruori/fence"
 	"github.com/tphakala/ruori/mcptest"
 	"github.com/tphakala/ruori/policy"
 )
+
+// testFence is the fence every test registrar is made with. A Fence is
+// immutable, so tests share it.
+var testFence = fence.MustNew("fixture", "")
 
 // operate is a custom class on the write base, as a server with an "operate"
 // scope would define it.
@@ -75,7 +80,7 @@ func register(r *policy.Registrar, defs []toolDef) calls {
 
 func newRegistrar(t *testing.T, p *policy.Policy) *policy.Registrar {
 	t.Helper()
-	r, err := policy.NewRegistrar(p)
+	r, err := policy.NewRegistrar(p, testFence)
 	if err != nil {
 		t.Fatalf("NewRegistrar: %v", err)
 	}

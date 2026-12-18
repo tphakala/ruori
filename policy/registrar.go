@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tphakala/ruori/fence"
 	"github.com/tphakala/ruori/internal/toolname"
 )
 
@@ -37,8 +38,10 @@ const notCreated = "policy: Registrar not created by NewRegistrar"
 // [Registrar.Finish], then [Registrar.Install] for each server. Install seals
 // each server: only the exposed tools are listed or callable on it, so a tool
 // added to it some other way (with [mcp.AddTool] or [mcp.Server.AddTool]) is
-// neither. A server that Install never saw is not covered. A zero Registrar is
-// not usable. All methods are safe for concurrent use.
+// neither. Install also makes each server fence the errors it returns, with
+// the fence given to [NewRegistrar]. A server that Install never saw has
+// neither. A zero Registrar is not usable. All methods are safe for concurrent
+// use.
 type Registrar struct {
 	reg     *registry
 	toolset string // empty for the root registrar, whose tools are core tools
@@ -61,6 +64,7 @@ type registry struct {
 	tools      map[string]toolEntry
 	installers []func(*mcp.Server)
 	cache      *mcp.SchemaCache // used by the shadow server and by servers given SchemaCache
+	fenceMW    mcp.Middleware   // from the fence NewRegistrar was given
 	shadow     *mcp.Server      // holds every registered tool; created on first use
 	finished   bool
 	finishErr  error
@@ -77,10 +81,22 @@ type toolEntry struct {
 	exposed bool
 }
 
-// NewRegistrar returns a registrar for p. It returns the [Policy.Validate]
-// error for an invalid policy, and copies p, so changing p afterwards changes
-// nothing.
-func NewRegistrar(p *Policy) (*Registrar, error) {
+// NewRegistrar returns a registrar for p whose servers fence every handler
+// error with f. It returns the [Policy.Validate] error for an invalid policy,
+// and copies p, so changing p afterwards changes nothing.
+//
+// [Registrar.Install] adds [fence.Fence.Middleware] of f to every server, so
+// the text of an error a tool handler returns, or the SDK returns for a tool
+// call, reaches the client inside the fence, and so does the text of an error
+// from any other request on that server, such as a resource read. The text of a
+// [fence.RefusalError], a [fence.MarshalError] or a bare protocol error is the
+// server's own and stays unfenced; a handler answers with [fence.Refuse] to say
+// something in the server's own voice. A server that returns only local data
+// passes a fence of its own name: fencing its errors costs nothing.
+//
+// NewRegistrar panics, before it looks at p, on a nil or zero-value f.
+func NewRegistrar(p *Policy, f *fence.Fence) (*Registrar, error) {
+	fenceMW := f.Middleware()
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
@@ -91,6 +107,7 @@ func NewRegistrar(p *Policy) (*Registrar, error) {
 		declared: map[string]bool{},
 		tools:    map[string]toolEntry{},
 		cache:    mcp.NewSchemaCache(),
+		fenceMW:  fenceMW,
 	}
 	for _, c := range p.Classes {
 		reg.classes[c] = true
@@ -282,10 +299,19 @@ func (r *Registrar) Finish() error {
 	return reg.finishErr
 }
 
-// Install seals s and adds every exposed tool to it. It panics, before it
-// touches s, when s is nil and unless [Registrar.Finish] has returned nil, so
-// no tool reaches a server before the policy is validated, and a failed or
-// missing Finish leaves nothing on a server.
+// Install seals s, makes it fence its errors, and adds every exposed tool to
+// it. It panics, before it touches s, when s is nil and unless
+// [Registrar.Finish] has returned nil, so no tool reaches a server before the
+// policy is validated, and a failed or missing Finish leaves nothing on a
+// server.
+//
+// Install adds two receiving middleware in one call: the seal, then the fence
+// middleware of [NewRegistrar] (see [fence.Fence.Middleware] for what it
+// fences), so the seal is the outer one and answers a hidden name before the
+// fence sees the call. The seal's refusal is a bare protocol error, which the
+// fence leaves as it is, so the order does not change what a client sees. The
+// fence covers every request method: the error of a resource read or a prompt
+// on s is fenced too, and so is the error of a tool added to s some other way.
 //
 // The seal is receiving middleware that lists only the exposed tools and
 // refuses a call to any other name with the SDK's unknown-tool error, whatever
@@ -299,7 +325,8 @@ func (r *Registrar) Finish() error {
 // sees the same set.
 //
 // Install can be called for any number of servers, concurrently, and more than
-// once for one server: the tools are replaced and the seal is idempotent. For
+// once for one server: the tools are replaced, and the seal and the fence
+// middleware are idempotent. For
 // a server built per request, pass [Registrar.SchemaCache] in
 // [mcp.ServerOptions] so the server finds the schemas the registrar derived,
 // except a schema given as a map, such as the one an any-input tool gets, which
@@ -308,7 +335,7 @@ func (r *Registrar) Finish() error {
 // may call Finish, Install and the queries without deadlocking.
 func (r *Registrar) Install(s *mcp.Server) {
 	f := r.finishedState(s)
-	s.AddReceivingMiddleware(seal(f.exposed))
+	s.AddReceivingMiddleware(seal(f.exposed), f.fence)
 	for _, install := range f.installers {
 		install(s)
 	}
@@ -319,6 +346,7 @@ func (r *Registrar) Install(s *mcp.Server) {
 type frozen struct {
 	installers []func(*mcp.Server)
 	exposed    map[string]bool
+	fence      mcp.Middleware
 }
 
 // finishedState returns the frozen state once Finish has returned nil.
@@ -332,7 +360,7 @@ func (r *Registrar) finishedState(s *mcp.Server) frozen {
 	if !reg.finished || reg.finishErr != nil {
 		panic("policy: Install before a successful Finish")
 	}
-	return frozen{installers: reg.installers, exposed: reg.exposedSet}
+	return frozen{installers: reg.installers, exposed: reg.exposedSet, fence: reg.fenceMW}
 }
 
 // The method names the seal acts on, from go-sdk v1.8.0 mcp/protocol.go:2322

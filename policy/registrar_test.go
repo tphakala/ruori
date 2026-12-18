@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tphakala/ruori/fence"
 	"github.com/tphakala/ruori/mcptest"
 	"github.com/tphakala/ruori/policy"
 )
@@ -427,6 +428,16 @@ func TestRegistrarPanics(t *testing.T) {
 			})
 		}
 	}
+
+	// The fence is required, and a bad one panics before the policy is read.
+	for name, f := range map[string]*fence.Fence{"nil": nil, "zero value": {}} {
+		for policyName, p := range map[string]*policy.Policy{"valid": &read, "invalid": {}} {
+			t.Run(fmt.Sprintf("NewRegistrar with a %s fence and a %s policy", name, policyName), func(t *testing.T) {
+				t.Parallel()
+				mustPanic(t, "Fence not created by New", func() { _, _ = policy.NewRegistrar(p, f) })
+			})
+		}
+	}
 }
 
 func TestHiddenToolSchemaErrorStillPanics(t *testing.T) {
@@ -478,7 +489,7 @@ func TestNewRegistrarCopiesPolicy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newPolicy()
-			r, err := policy.NewRegistrar(p)
+			r, err := policy.NewRegistrar(p, testFence)
 			if err != nil {
 				t.Fatalf("NewRegistrar: %v", err)
 			}
@@ -495,10 +506,10 @@ func TestNewRegistrarCopiesPolicy(t *testing.T) {
 
 	t.Run("an invalid policy is an error", func(t *testing.T) {
 		t.Parallel()
-		if r, err := policy.NewRegistrar(&policy.Policy{}); err == nil || r != nil {
+		if r, err := policy.NewRegistrar(&policy.Policy{}, testFence); err == nil || r != nil {
 			t.Errorf("NewRegistrar(empty) = %v, %v; want nil and an error", r, err)
 		}
-		if r, err := policy.NewRegistrar(nil); err == nil || r != nil {
+		if r, err := policy.NewRegistrar(nil, testFence); err == nil || r != nil {
 			t.Errorf("NewRegistrar(nil) = %v, %v; want nil and an error", r, err)
 		}
 	})
@@ -729,7 +740,7 @@ func TestNewRegistrarRejectsForeignClass(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, err := policy.NewRegistrar(&policy.Policy{Classes: []policy.Class{policy.Read, f}})
+			r, err := policy.NewRegistrar(&policy.Policy{Classes: []policy.Class{policy.Read, f}}, testFence)
 			if err == nil || r != nil {
 				t.Errorf("NewRegistrar = %v, %v; want nil and an error", r, err)
 			}

@@ -71,6 +71,12 @@ func (a Access) Classes() []Class {
 // (result == AccessRead), otherwise the two settings conflict and the result
 // is an error. An invalid level or def is an error whether or not it would be
 // the result, so a programmer error does not depend on the environment.
+//
+// def is the level of an environment that sets neither setting. A new server
+// passes [AccessRead], so an unset environment exposes no write or delete tool;
+// a server that already ran with every tool passes [AccessFull] to keep its
+// deployments working, and logs the policy at startup so that default is
+// visible.
 func ResolveAccess(level Access, readOnly *bool, def Access) (Access, error) {
 	if level != 0 && !level.valid() {
 		return 0, fmt.Errorf("policy: invalid access level %s", level)
