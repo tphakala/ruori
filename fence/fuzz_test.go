@@ -3,6 +3,7 @@ package fence_test
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -17,9 +18,12 @@ func FuzzText(f *testing.F) {
 	}
 	f.Add("a\xffb")
 	f.Add("\u2028\u2029\r\n<>&")
-	fn := fence.MustNew("svc", "")
+	f.Add(strings.Repeat("<\U000e0041\"\\", 400))
+	unlimited := fence.MustNew("svc", "").WithMaxBytes(0)
+	const limit = 1024
+	limited := fence.MustNew("svc", "").WithMaxBytes(limit)
 	f.Fuzz(func(t *testing.T, s string) {
-		body := checkFence(t, fn.Text(s))
+		body := checkFence(t, unlimited.Text(s))
 		var got string
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatalf("body %q is not a JSON string: %v", body, err)
@@ -29,6 +33,20 @@ func FuzzText(f *testing.F) {
 		}
 		if utf8.ValidString(s) && !reflect.DeepEqual(got, s) {
 			t.Fatalf("body decodes to %q, want %q", got, s)
+		}
+
+		// A limited fence gives the same body when it fits, and otherwise a
+		// marker whose prefix is a prefix of that body.
+		limitedBody := checkFenceLimit(t, limited.Text(s), limit)
+		if len(body) <= limit {
+			if limitedBody != body {
+				t.Fatalf("limited body = %q, want %q", limitedBody, body)
+			}
+			return
+		}
+		m := decodeTruncated(t, limitedBody)
+		if m.TotalBytes != len(body) || !strings.HasPrefix(body, m.Prefix) {
+			t.Fatalf("marker %+v does not describe body %q", m, body)
 		}
 	})
 }

@@ -13,10 +13,15 @@ package fence
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,22 +30,66 @@ import (
 const (
 	closeTag    = "</untrusted-data>"
 	uninitPanic = "fence: Fence not created by New"
+
+	// DefaultMaxBytes is the body limit of a Fence made by [New].
+	DefaultMaxBytes = 256 << 10
+
+	// minMaxBytes is the smallest nonzero limit [Fence.WithMaxBytes] accepts.
+	// It leaves room for the truncation marker, which is under 100 bytes
+	// before its prefix.
+	minMaxBytes = 1024
+
+	maxBMP = 0xFFFF
+	del    = 0x7f
+
+	shortEscapeLen = 2             // a backslash and one character
+	escapeLen      = 6             // \uXXXX
+	pairLen        = 2 * escapeLen // \uD8XX\uDCXX
 )
+
+// errErrorPanicked is the cause of a [*MarshalError] for an error value whose
+// Error method panicked. It is for server-side logs only.
+var errErrorPanicked = errors.New("fence: Error method panicked")
+
+// escapedRanges holds the inclusive rune ranges the fence escapes beyond the
+// categories unicode.Cc, Cf, Zl and Zp (which cover DEL, the C1 controls
+// including NEL, bidi controls, zero-width characters and the tag characters):
+// the variation selectors, and a closed list of angle-bracket lookalikes. The
+// guillemets U+00AB and U+00BB stay raw because they are ordinary quotation
+// marks.
+var escapedRanges = [][2]rune{
+	{0x02C2, 0x02C3},
+	{0x1433, 0x1433},
+	{0x1438, 0x1438},
+	{0x2039, 0x203A},
+	{0x2329, 0x232A},
+	{0x276C, 0x2771},
+	{0x27E8, 0x27EB},
+	{0x29FC, 0x29FD},
+	{0x3008, 0x300B},
+	{0xFE00, 0xFE0F},
+	{0xFE64, 0xFE65},
+	{0xFF1C, 0xFF1C},
+	{0xFF1E, 0xFF1E},
+	{0xE0100, 0xE01EF},
+}
 
 // Fence wraps data for one source. Create it with [New] or [MustNew]; its
 // methods panic on a nil or zero-value Fence. A Fence is immutable, so it is
 // safe for concurrent use.
 type Fence struct {
-	source string
-	note   string
-	open   string
+	source   string
+	note     string
+	open     string
+	maxBytes int
 }
 
 // New returns a Fence for source, which must be ASCII letters, digits and
 // hyphens and not empty ([ErrInvalidSource]). An empty note selects the
 // default note; otherwise the note must be valid UTF-8, not only whitespace,
 // and hold no control rune, U+2028, U+2029, "<" or ">" ([ErrInvalidNote]), so
-// it is always one line and cannot hold a tag.
+// it is always one line and cannot hold a tag. The body limit is
+// [DefaultMaxBytes]; see [Fence.WithMaxBytes].
 func New(source, note string) (*Fence, error) {
 	if !validSource(source) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidSource, source)
@@ -56,6 +105,8 @@ func New(source, note string) (*Fence, error) {
 		source: source,
 		note:   note,
 		open:   `<untrusted-data source="` + source + `">`,
+
+		maxBytes: DefaultMaxBytes,
 	}, nil
 }
 
@@ -100,12 +151,19 @@ func noteProblem(note string) string {
 
 // JSON returns v marshaled with json.Marshal (compact) inside the fence. A
 // top-level error value that does not implement json.Marshaler is encoded as
-// its Error text, because json.Marshal would give {}. A failure is returned as
-// a [*MarshalError], whose text never includes the value. JSON panics on a nil
+// its Error text, because json.Marshal would give {}. The body is then escaped
+// (see the package documentation) and, when longer than the fence's limit,
+// replaced by a truncation marker (see [Fence.WithMaxBytes]). A failure,
+// including an error value whose Error method panics, is returned as a
+// [*MarshalError], whose text never includes the value. JSON panics on a nil
 // or zero-value Fence.
 func (f *Fence) JSON(v any) (string, error) {
 	f.mustInit()
-	b, err := json.Marshal(errorText(v))
+	data, ok := errorText(v)
+	if !ok {
+		return "", &MarshalError{Type: fmt.Sprintf("%T", v), err: errErrorPanicked}
+	}
+	b, err := json.Marshal(data)
 	if err != nil {
 		return "", &MarshalError{Type: fmt.Sprintf("%T", v), err: err}
 	}
@@ -114,23 +172,38 @@ func (f *Fence) JSON(v any) (string, error) {
 
 // errorText returns the Error text of a top-level error value that has no JSON
 // encoding of its own, and v otherwise. A nil pointer is left to json.Marshal
-// (null) because its Error method may dereference it.
-func errorText(v any) any {
-	e, ok := v.(error)
-	if !ok {
-		return v
+// (null) because its Error method may dereference it. ok is false when the
+// Error method panicked.
+func errorText(v any) (data any, ok bool) {
+	e, isErr := v.(error)
+	if !isErr {
+		return v, true
 	}
-	if _, ok := v.(json.Marshaler); ok {
-		return v
+	if _, isMarshaler := v.(json.Marshaler); isMarshaler {
+		return v, true
 	}
 	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
-		return v
+		return v, true
 	}
-	return e.Error()
+	return errorString(e)
+}
+
+// errorString returns e.Error(). ok is false, and the text empty, when the
+// Error method panicked: a handler error can be a value whose Error method
+// dereferences a nil field, and reading it must not take the server down.
+func errorString(e error) (text string, ok bool) {
+	defer func() {
+		if !ok {
+			_ = recover()
+		}
+	}()
+	text = e.Error()
+	return text, true
 }
 
 // Text returns s, as a JSON string, inside the fence. Invalid UTF-8 in s
-// becomes U+FFFD. Text panics on a nil or zero-value Fence.
+// becomes U+FFFD. The body is escaped and bounded as for [Fence.JSON]. Text
+// panics on a nil or zero-value Fence.
 func (f *Fence) Text(s string) string {
 	f.mustInit()
 	b, err := json.Marshal(s)
@@ -181,8 +254,136 @@ func (f *Fence) Instructions() string {
 		f.source, f.source)
 }
 
-func (f *Fence) wrap(body []byte) string {
+// WithMaxBytes returns a copy of f whose body is at most n bytes; 0 means no
+// limit. A longer body is replaced by {"truncated":true,"totalBytes":M,"prefix":"..."},
+// where M is the length of the full body and prefix is the longest prefix of
+// the full body, cut between runes and between escape sequences, for which the
+// marker still fits in n bytes. The closing tag stays last. It panics on a nil
+// or zero-value Fence, a negative n, and 0 < n < 1024.
+func (f *Fence) WithMaxBytes(n int) *Fence {
+	f.mustInit()
+	if n < 0 || (n > 0 && n < minMaxBytes) {
+		panic(fmt.Sprintf("fence: WithMaxBytes limit %d: want 0 or at least %d", n, minMaxBytes))
+	}
+	g := *f
+	g.maxBytes = n
+	return &g
+}
+
+// wrap escapes and bounds the marshaled body b and puts the fence around it.
+func (f *Fence) wrap(b []byte) string {
+	body := f.limit(escapeBody(b))
 	return f.note + "\n" + f.open + "\n" + string(body) + "\n" + closeTag
+}
+
+// mustEscape reports whether the fence writes r as a \u escape.
+func mustEscape(r rune) bool {
+	if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+		return true
+	}
+	return slices.ContainsFunc(escapedRanges, func(rg [2]rune) bool { return r >= rg[0] && r <= rg[1] })
+}
+
+// escapeBody rewrites the runes of b for which mustEscape holds as lowercase
+// \uXXXX escapes (a surrogate pair above U+FFFF), and every invalid UTF-8
+// byte as \ufffd. json.Marshal leaves all of them raw, except the invalid
+// bytes of a json.RawMessage or MarshalJSON result, which it does not check.
+// The JSON structure is ASCII, so each such rune or byte is inside a string and
+// the result is the same JSON value.
+func escapeBody(b []byte) []byte {
+	i := 0
+	for i < len(b) && b[i] < utf8.RuneSelf && b[i] != del {
+		i++
+	}
+	if i == len(b) {
+		return b
+	}
+	out := make([]byte, 0, len(b)+len(b)/8)
+	out = append(out, b[:i]...)
+	for i < len(b) {
+		r, size := utf8.DecodeRune(b[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			out = appendEscape(out, utf8.RuneError)
+		case mustEscape(r):
+			out = appendEscape(out, r)
+		default:
+			out = append(out, b[i:i+size]...)
+		}
+		i += size
+	}
+	return out
+}
+
+// appendEscape appends r as one \uXXXX escape, or two for a rune above U+FFFF.
+func appendEscape(dst []byte, r rune) []byte {
+	if r <= maxBMP {
+		return fmt.Appendf(dst, `\u%04x`, r)
+	}
+	hi, lo := utf16.EncodeRune(r)
+	return fmt.Appendf(dst, `\u%04x\u%04x`, hi, lo)
+}
+
+// truncation is the body that replaces one over the limit.
+type truncation struct {
+	Truncated  bool   `json:"truncated"`
+	TotalBytes int    `json:"totalBytes"`
+	Prefix     string `json:"prefix"`
+}
+
+// limit returns body when it fits in the fence's limit, and a truncation
+// marker for it otherwise. body must be the output of escapeBody.
+func (f *Fence) limit(body []byte) []byte {
+	if f.maxBytes == 0 || len(body) <= f.maxBytes {
+		return body
+	}
+	cuts := cutPoints(body, f.maxBytes)
+	// The marker grows with the prefix, so the longest prefix that fits is
+	// found by binary search. cuts[0] is 0, and an empty prefix fits because
+	// maxBytes is at least minMaxBytes.
+	n := sort.Search(len(cuts), func(i int) bool { return len(marker(body, cuts[i])) > f.maxBytes })
+	return marker(body, cuts[n-1])
+}
+
+// marker returns the truncation body for the first cut bytes of body.
+func marker(body []byte, cut int) []byte {
+	b, err := json.Marshal(truncation{Truncated: true, TotalBytes: len(body), Prefix: string(body[:cut])})
+	if err != nil {
+		// json.Marshal does not fail on a bool, an int and a string.
+		panic("fence: cannot marshal a truncation marker")
+	}
+	return escapeBody(b)
+}
+
+// cutPoints returns the offsets in body, in ascending order and no greater than
+// limit, at which a prefix may end: the start of each rune and of each escape
+// sequence (a backslash and one character, \uXXXX, or a surrogate pair
+// \uD8XX\uDCXX), so a cut never leaves half of either. 0 is always one.
+func cutPoints(body []byte, limit int) []int {
+	var cuts []int
+	for i := 0; i <= limit && i < len(body); {
+		cuts = append(cuts, i)
+		i += unitLen(body[i:])
+	}
+	return cuts
+}
+
+func isHighSurrogate(r rune) bool { return r >= 0xD800 && r < 0xDC00 }
+
+// unitLen returns the length of the rune or escape sequence at the start of b.
+func unitLen(b []byte) int {
+	if b[0] != '\\' {
+		_, size := utf8.DecodeRune(b)
+		return size
+	}
+	if len(b) < escapeLen || b[1] != 'u' {
+		return min(shortEscapeLen, len(b))
+	}
+	if hi, err := strconv.ParseUint(string(b[2:escapeLen]), 16, 16); err == nil && isHighSurrogate(rune(hi)) &&
+		len(b) >= pairLen && b[escapeLen] == '\\' && b[escapeLen+1] == 'u' {
+		return pairLen
+	}
+	return escapeLen
 }
 
 func (f *Fence) mustInit() {
