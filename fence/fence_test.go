@@ -431,13 +431,15 @@ func TestTruncation(t *testing.T) {
 		// whole matches what the prefix, without its opening quote, must be
 		// made of: whole units only, never half an escape or half a rune.
 		whole *regexp.Regexp
+		// unit is the length in the body of the next unit of in.
+		unit int
 	}{
-		{"ASCII", strings.Repeat("a", 3000), regexp.MustCompile(`^a*$`)},
-		{"less-than signs, six bytes each", strings.Repeat("<", 500), regexp.MustCompile(`^(\\u003c)*$`)},
-		{"tag characters, twelve bytes each", strings.Repeat("\U000e0041", 500), regexp.MustCompile(`^(\\ud[0-9a-f]{3}\\ud[0-9a-f]{3})*$`)},
-		{"emoji left raw, four bytes each", strings.Repeat("\U0001f600", 500), regexp.MustCompile(`^(\x{1f600})*$`)},
-		{"quotes, two bytes each", strings.Repeat(`"`, 800), regexp.MustCompile(`^(\\")*$`)},
-		{"backslashes, two bytes each", strings.Repeat(`\`, 800), regexp.MustCompile(`^(\\\\)*$`)},
+		{"ASCII", strings.Repeat("a", 3000), regexp.MustCompile(`^a*$`), 1},
+		{"less-than signs, six bytes each", strings.Repeat("<", 500), regexp.MustCompile(`^(\\u003c)*$`), 6},
+		{"tag characters, twelve bytes each", strings.Repeat("\U000e0041", 500), regexp.MustCompile(`^(\\ud[0-9a-f]{3}\\ud[0-9a-f]{3})*$`), 12},
+		{"emoji left raw, four bytes each", strings.Repeat("\U0001f600", 500), regexp.MustCompile(`^(\x{1f600})*$`), 4},
+		{"quotes, two bytes each", strings.Repeat(`"`, 800), regexp.MustCompile(`^(\\")*$`), 2},
+		{"backslashes, two bytes each", strings.Repeat(`\`, 800), regexp.MustCompile(`^(\\\\)*$`), 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -453,12 +455,41 @@ func TestTruncation(t *testing.T) {
 			if !strings.HasPrefix(got.Prefix, `"`) || !tt.whole.MatchString(got.Prefix[1:]) {
 				t.Fatalf("prefix %q does not end on a whole unit", got.Prefix)
 			}
-			// The longest cut that fits: one more unit (at most 14 marker bytes)
-			// would not have fit.
-			if slack := limit - len(body); slack >= 16 {
-				t.Fatalf("body is %d bytes, %d below the limit: prefix is not the longest that fits", len(body), slack)
-			}
+			assertLongest(t, fullBody, got, tt.unit, limit)
 		})
+	}
+}
+
+// assertLongest asserts that the prefix of a truncation marker is the longest
+// that fits: the marker for the prefix plus the next unit of the full body,
+// which is unit bytes long, is over the limit.
+func assertLongest(tb testing.TB, fullBody string, got truncatedBody, unit, limit int) {
+	tb.Helper()
+	longer := got.Prefix + fullBody[len(got.Prefix):][:unit]
+	b, err := json.Marshal(truncatedBody{Truncated: true, TotalBytes: got.TotalBytes, Prefix: longer})
+	if err != nil {
+		tb.Fatalf("Marshal: %v", err)
+	}
+	if len(b) <= limit {
+		tb.Fatalf("marker for a prefix of %d bytes is %d bytes, within the limit %d: prefix %d is not the longest that fits",
+			len(longer), len(b), limit, len(got.Prefix))
+	}
+}
+
+func TestEveryEscapedRuneIsEscaped(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	n := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) || !mustBeEscaped(r) {
+			continue
+		}
+		n++
+		s := "a" + string(r) + "b"
+		// checkFence fails when the body holds r raw.
+		decodeBody(t, checkFence(t, f.Text(s)), s)
+	}
+	if n == 0 {
+		t.Fatal("mustBeEscaped selected no rune")
 	}
 }
 

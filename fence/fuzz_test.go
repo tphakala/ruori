@@ -19,11 +19,13 @@ func FuzzText(f *testing.F) {
 	f.Add("a\xffb")
 	f.Add("\u2028\u2029\r\n<>&")
 	f.Add(strings.Repeat("<\U000e0041\"\\", 400))
+	// A body over DefaultMaxBytes: an unlimited fence must not be held to it.
+	f.Add(strings.Repeat("a", fence.DefaultMaxBytes))
 	unlimited := fence.MustNew("svc", "").WithMaxBytes(0)
 	const limit = 1024
 	limited := fence.MustNew("svc", "").WithMaxBytes(limit)
 	f.Fuzz(func(t *testing.T, s string) {
-		body := checkFence(t, unlimited.Text(s))
+		body := checkFenceLimit(t, unlimited.Text(s), 0)
 		var got string
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatalf("body %q is not a JSON string: %v", body, err)
