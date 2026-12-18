@@ -6,8 +6,8 @@
 // The matchers are loaded by golangci-lint's gocritic ruleguard checker (see
 // linters.settings.gocritic.settings.ruleguard in .golangci.yaml). Every file
 // carries the //go:build ruleguard tag so the normal Go toolchain ignores
-// them; `go vet -tags ruleguard ./rules/` compiles them as a canary, and the
-// config sets ruleguard's failOn so a rule file that does not parse fails the
+// them; `go vet -tags ruleguard ./...` run in rules/ compiles them as a canary,
+// and the config sets ruleguard's failOn so a rule file that does not parse fails the
 // lint run instead of being dropped silently.
 //
 // # Verification
@@ -17,8 +17,11 @@
 // against the `// want "..."` annotations on the planted lines: every want must
 // be matched by a finding and every finding by a want. A second test checks
 // that every matcher function in this package has a `// rule: Name` section in
-// the probe, so a new matcher without a probe fails the suite. The test needs
-// the golangci-lint binary; it skips when the binary is absent unless
+// the probe, so a new matcher without a probe fails the suite. A third test
+// runs golangci-lint (depguard only) over rules/testdata/depguard, which
+// imports a module outside the allow list of the strict deps rule, and checks
+// that the rule reports it. The tests run from rules/ and need no go.work. The
+// golangci-lint ones need the binary; they skip when it is absent unless
 // GOLANGCI_LINT_REQUIRED is set, which CI does.
 //
 // # Adding a matcher
@@ -27,7 +30,8 @@
 //     the same build tag and package clause).
 //  2. Add a `// rule: Name` section to rules/testdata/probe with at least one
 //     line per Match group, each carrying a want annotation.
-//  3. Run `task rules` (go vet -tags ruleguard ./rules/, then the probe test).
+//  3. Run `task rules` (go vet -tags ruleguard ./... in rules/, then the probe
+//     tests).
 //
 // Ruleguard behaviours to keep in mind while writing one, all MEASURED
 // against golangci-lint 2.13.2 (ruleguard 0.4.5) unless noted:

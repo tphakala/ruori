@@ -44,22 +44,36 @@ tasks:
       - go test -run='^$' -fuzz='^FuzzText$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
 
   vet:
-    desc: Run go vet for amd64 and arm64, and compile the ruleguard matchers
+    desc: Run go vet for amd64 and arm64 (the rules task vets the rules module)
     cmds:
       - GOARCH=amd64 go vet ./...
       - GOARCH=arm64 go vet ./...
-      - go vet -tags ruleguard ./rules/
+
+  # The root lint run (golangci-lint 2.16.0) loads the ruleguard matchers of
+  # rules/ through go.work, because ruori's go.mod does not require the DSL they
+  # import. go.work is gitignored (module zips carry every tracked file), so the
+  # patch-level go line `go work init` writes never lands in the repository.
+  work:
+    desc: Create go.work joining the root and rules modules when it is missing
+    cmds:
+      - go work init . ./rules
+    status:
+      - test -f go.work
 
   lint:
-    desc: Validate the linter config and run golangci-lint
+    desc: Validate the linter config and run golangci-lint in the root and rules modules
     cmds:
+      - task: work
       - golangci-lint config verify
       - golangci-lint run --concurrency 4 --allow-parallel-runners
+      - cd rules && golangci-lint run --concurrency 4 --allow-parallel-runners
 
   lint:fix:
-    desc: Run golangci-lint and apply the fixes it can make
+    desc: Run golangci-lint in the root and rules modules and apply the fixes it can make
     cmds:
+      - task: work
       - golangci-lint run --concurrency 4 --allow-parallel-runners --fix
+      - cd rules && golangci-lint run --concurrency 4 --allow-parallel-runners --fix
 
   fmt:
     desc: Format the tree with the configured formatters (gofumpt, goimports)
@@ -67,12 +81,12 @@ tasks:
       - golangci-lint fmt
 
   rules:
-    desc: Compile the ruleguard matchers and check every one fires on its probe
+    desc: Compile the ruleguard matchers, check every one fires on its probe and the depguard rule rejects its probe
     env:
       GOLANGCI_LINT_REQUIRED: '1'
     cmds:
-      - go vet -tags ruleguard ./rules/
-      - go test -count=1 ./rules/rulestest/
+      - cd rules && go vet -tags ruleguard ./...
+      - cd rules && go test -count=1 ./rulestest/
       # The analysis cache is not keyed on the rule files, so a lint run after
       # a matcher edit can report stale findings; clear it so the next
       # `task lint` sees the edited matchers. The clean is best effort: a

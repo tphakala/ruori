@@ -28,9 +28,13 @@ import (
 const requiredEnv = "GOLANGCI_LINT_REQUIRED"
 
 // probeDir is the package that plants every old pattern, relative to the
-// repository root. It sits under testdata so `./...` never builds, tests or
+// rules module root. It sits under testdata so `./...` never builds, tests or
 // lints it.
-const probeDir = "rules/testdata/probe"
+const probeDir = "testdata/probe"
+
+// depguardProbeDir is the package that imports a module outside the allow
+// list of the strict depguard rule, relative to the rules module root.
+const depguardProbeDir = "testdata/depguard"
 
 // rulesNotProbed lists matchers that cannot be exercised from the probe with a
 // written reason. Keep it short.
@@ -50,11 +54,11 @@ var quotedRE = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
 // ruleMarkerRE captures the name of a `// rule: Name` section marker.
 var ruleMarkerRE = regexp.MustCompile(`^\s*//\s*rule:\s*([A-Za-z_]\w*)\s*$`)
 
-// finding is one ruleguard issue reported by golangci-lint.
+// finding is one issue reported by golangci-lint.
 type finding struct {
 	file string // base name of the file
 	line int
-	text string // message with the "ruleguard: " prefix stripped
+	text string // message with the caller's prefix stripped
 }
 
 // lintOutput is the subset of golangci-lint's JSON output the test reads.
@@ -75,45 +79,76 @@ type lintOutput struct {
 // a finding with no want means a matcher fires where the probe did not
 // expect it (a false positive, or a probe line that needs a second want).
 func TestRulesFireOnProbe(t *testing.T) {
-	root := repoRoot(t)
-	bin := golangciLint(t, root)
+	bin, mod := lintSetup(t)
+	out, stderr := runLinter(t, bin, mod, "gocritic", probeDir)
+	got := parseFindings(t, out, "gocritic", "ruleguard: ")
+	if len(got) == 0 {
+		t.Fatalf("golangci-lint reported no ruleguard findings on %s; the rules are not being loaded\nstderr:\n%s", probeDir, stderr)
+	}
+	checkWants(t, got, readWants(t, filepath.Join(mod, probeDir)))
+}
 
+// TestDepguardDepsRuleRejectsProbe runs golangci-lint with only depguard
+// enabled over a package that imports the ruleguard DSL, a module outside the
+// allow list of the strict deps rule in .golangci.yaml, and checks the finding
+// against the want annotation. A renamed list, a lax mode, a narrowed files
+// pattern or a widened allow list makes the import go unreported or unnamed
+// and fails the test.
+func TestDepguardDepsRuleRejectsProbe(t *testing.T) {
+	bin, mod := lintSetup(t)
+	out, _ := runLinter(t, bin, mod, "depguard", depguardProbeDir)
+	checkWants(t, parseFindings(t, out, "depguard", ""), readWants(t, filepath.Join(mod, depguardProbeDir)))
+}
+
+// lintSetup returns the golangci-lint binary and the rules module root, which
+// the probe tests run it from.
+func lintSetup(t *testing.T) (bin, mod string) {
+	t.Helper()
+	root := repoRoot(t)
+	return golangciLint(t, root), filepath.Join(root, "rules")
+}
+
+// runLinter runs golangci-lint from dir with only linter enabled over the
+// package dir/pkg and returns its JSON output and stderr.
+func runLinter(t *testing.T, bin, dir, linter, pkg string) (out []byte, stderr string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "run",
 		"--allow-parallel-runners",
 		"--concurrency", "4",
-		"--enable-only", "gocritic",
+		"--enable-only", linter,
 		"--uniq-by-line=false",
 		"--max-issues-per-linter=0",
 		"--max-same-issues=0",
 		"--show-stats=false",
 		"--output.json.path=stdout",
-		"./"+probeDir+"/...",
+		"./"+pkg+"/...",
 	)
-	cmd.Dir = root
+	// Run from the rules module: the pattern then resolves in the module that
+	// holds it, and the DSL import resolves through rules/go.mod, so no
+	// workspace is needed. MEASURED with golangci-lint 2.16.0.
+	cmd.Dir = dir
 	// A throwaway cache. golangci-lint's analysis cache is keyed on the probe
 	// sources and the config, not on the rule files, so with the shared cache
 	// an edited matcher can keep serving the previous run's findings and a
 	// regression passes. MEASURED against golangci-lint 2.13.2: sabotaging a
 	// Match pattern left this test green until the cache was cleared.
 	cmd.Env = append(os.Environ(), "GOLANGCI_LINT_CACHE="+t.TempDir())
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
 	out, err := cmd.Output()
 	// Exit status 1 means issues were found, which is the whole point.
 	if ee, ok := errors.AsType[*exec.ExitError](err); err != nil && (!ok || ee.ExitCode() != 1) {
-		t.Fatalf("golangci-lint failed: %v\nstderr:\n%s\nstdout:\n%s", err, stderr.String(), out)
+		t.Fatalf("golangci-lint failed: %v\nstderr:\n%s\nstdout:\n%s", err, errBuf.String(), out)
 	}
+	return out, errBuf.String()
+}
 
-	got := parseFindings(t, out)
-	if len(got) == 0 {
-		t.Fatalf("golangci-lint reported no ruleguard findings on %s; the rules are not being loaded\nstderr:\n%s", probeDir, stderr.String())
-	}
-	want := readWants(t, filepath.Join(root, probeDir))
-
-	// Match each finding to the first still-unmatched want on the same
-	// file:line whose text is a substring of the message.
+// checkWants matches each finding to the first still-unmatched want on the
+// same file:line whose text is a substring of the message.
+func checkWants(t *testing.T, got []finding, want []wantEntry) {
+	t.Helper()
 	matched := make([]bool, len(want))
 	for _, f := range got {
 		idx := slices.IndexFunc(want, func(w wantEntry) bool {
@@ -138,12 +173,12 @@ func TestRulesFireOnProbe(t *testing.T) {
 // rulesNotProbed. It also fails when rulesNotProbed names a matcher that no
 // longer exists, so the list cannot go stale.
 func TestEveryRuleHasAProbe(t *testing.T) {
-	root := repoRoot(t)
-	rules := ruleFunctions(t, filepath.Join(root, "rules"))
+	mod := filepath.Join(repoRoot(t), "rules")
+	rules := ruleFunctions(t, mod)
 	if len(rules) == 0 {
 		t.Fatal("no matcher functions found in rules/*.go")
 	}
-	markers := ruleMarkers(t, filepath.Join(root, probeDir))
+	markers := ruleMarkers(t, filepath.Join(mod, probeDir))
 
 	for _, name := range rules {
 		if _, ok := markers[name]; ok {
@@ -222,9 +257,9 @@ func golangciLint(t *testing.T, root string) string {
 	return bin
 }
 
-// parseFindings decodes golangci-lint's JSON output and keeps the ruleguard
-// findings, keyed by file base name and line.
-func parseFindings(t *testing.T, out []byte) []finding {
+// parseFindings decodes golangci-lint's JSON output and keeps the issues of
+// one linter whose text starts with prefix, keyed by file base name and line.
+func parseFindings(t *testing.T, out []byte, linter, prefix string) []finding {
 	t.Helper()
 	var lo lintOutput
 	if err := json.Unmarshal(out, &lo); err != nil {
@@ -232,10 +267,10 @@ func parseFindings(t *testing.T, out []byte) []finding {
 	}
 	var fs []finding
 	for _, is := range lo.Issues {
-		if is.FromLinter != "gocritic" {
+		if is.FromLinter != linter {
 			continue
 		}
-		text, ok := strings.CutPrefix(is.Text, "ruleguard: ")
+		text, ok := strings.CutPrefix(is.Text, prefix)
 		if !ok {
 			continue
 		}

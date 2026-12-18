@@ -7,18 +7,21 @@ Thanks for your interest. Bug reports and pull requests are welcome; for anythin
 Run the local gate and make sure it is green:
 
 ```sh
+go work init . ./rules   # once, when go.work is missing; the root lint needs it
 go build ./...
 GOARCH=amd64 go vet ./... && GOARCH=arm64 go vet ./...
-go vet -tags ruleguard ./rules/
 go test -p 4 -race -shuffle=on -count=1 ./...
 golangci-lint config verify
 golangci-lint run --concurrency 4
 go mod tidy -diff && go mod verify
+(cd rules && go vet -tags ruleguard ./... && golangci-lint run --concurrency 4)
 (cd rules && go mod tidy -diff && go mod verify)
-GOLANGCI_LINT_REQUIRED=1 go test -count=1 ./rules/rulestest/
+(cd rules && GOLANGCI_LINT_REQUIRED=1 go test -count=1 ./rulestest/)
 ```
 
 `task check` covers the same checks (the ruleguard probe test included), with the limits above already set (`-p 4`, `--concurrency 4`). CI covers them too, with the linter version in `.golangci-version`; the ruleguard probe test requires that the first `golangci-lint` on PATH is exactly that version.
+
+The root lint run loads the ruleguard matchers through a Go workspace that joins the root and `rules/` modules. `go.work` is gitignored because module zips carry every tracked file. Create it once with `go work init . ./rules`, or let `task lint` or `task check` create it. Everything under `rules/` runs inside that module and needs no workspace.
 
 Install the pinned tools with `task tools` if you do not have them.
 
