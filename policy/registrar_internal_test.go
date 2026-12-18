@@ -34,13 +34,20 @@ func TestInstallCallsIntoTheServerWithoutTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistrar: %v", err)
 	}
-	// The SDK accepts this name but logs it as invalid through the server's
-	// logger (go-sdk v1.8.0 mcp/server.go:316-318, v1.9.1 :339-341), so the
-	// logger runs while Install adds the tool.
-	AddTool(r, Read, &mcp.Tool{Name: "list hosts", Annotations: AnnotateRead("Hosts")},
+	AddTool(r, Read, &mcp.Tool{Name: "list_hosts", Annotations: AnnotateRead("Hosts")},
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{}, nil, nil
 		})
+	// AddTool refuses an invalid name, but the SDK only logs one through the
+	// server's logger (go-sdk v1.8.0 mcp/server.go:316-318, v1.9.1 :339-341).
+	// This installer adds such a tool, so the logger runs while Install adds
+	// the tools.
+	r.registry().installers = append(r.registry().installers, func(s *mcp.Server) {
+		s.AddTool(&mcp.Tool{Name: "list hosts", InputSchema: map[string]any{"type": "object"}},
+			func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{}, nil
+			})
+	})
 	if err := r.Finish(); err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
@@ -56,4 +63,46 @@ func TestInstallCallsIntoTheServerWithoutTheLock(t *testing.T) {
 	if probe.blocked != 0 {
 		t.Fatalf("the registry lock was held during %d of %d calls into the server", probe.blocked, probe.writes)
 	}
+}
+
+// A seal in front of a handler that returns something else than the SDK's
+// result types must not let it through: a listing of an unexpected type is an
+// error, and a call whose request has no params is refused.
+func TestSealFailsClosedOnUnexpectedTypes(t *testing.T) {
+	t.Parallel()
+	// newSeal returns the sealed handler and a flag that tells whether the
+	// handler behind it ran.
+	newSeal := func() (mcp.MethodHandler, *bool) {
+		ran := new(bool)
+		next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			*ran = true
+			return &mcp.CallToolResult{}, nil
+		}
+		return seal(map[string]bool{"list_x": true})(next), ran
+	}
+
+	for name, req := range map[string]mcp.Request{
+		"nil params":   &mcp.CallToolRequest{},
+		"nil request":  (*mcp.CallToolRequest)(nil),
+		"other type":   &mcp.ListToolsRequest{},
+		"no interface": nil,
+	} {
+		t.Run("call with "+name, func(t *testing.T) {
+			t.Parallel()
+			h, ran := newSeal()
+			res, err := h(t.Context(), methodCallTool, req)
+			if err == nil || res != nil || *ran {
+				t.Errorf("call = %v, %v (handler ran: %v), want a refusal", res, err, *ran)
+			}
+		})
+	}
+
+	t.Run("list of an unexpected type", func(t *testing.T) {
+		t.Parallel()
+		h, _ := newSeal()
+		res, err := h(t.Context(), methodListTools, &mcp.ListToolsRequest{})
+		if err == nil || res != nil {
+			t.Errorf("list = %v, %v, want an error", res, err)
+		}
+	})
 }

@@ -158,7 +158,11 @@ func ParseClass(s string, custom ...Class) (Class, error) {
 // A nil class, a class that is neither a [Base] nor made by [Custom], an
 // invalid base and nil annotations are errors. The class is
 // declared by the caller, not inferred from the annotations, so one preset can
-// fit more than one class: [AnnotateUpdate] fits both Write and Delete.
+// fit more than one class: [AnnotateUpdate] fits both Write and Delete. Write
+// accepts DestructiveHint false, so a destructive tool declared as Write
+// passes the check: the class declaration decides, and a consumer pins its
+// naming rules (every "delete_" tool is a Delete tool) with
+// [Registrar.ClassOf].
 func Check(c Class, a *mcp.ToolAnnotations) error {
 	if err := checkClass(c); err != nil {
 		return err

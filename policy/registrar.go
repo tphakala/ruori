@@ -1,13 +1,19 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/internal/toolname"
 )
 
 var (
@@ -28,10 +34,11 @@ const notCreated = "policy: Registrar not created by NewRegistrar"
 // request.
 //
 // The sequence is [NewRegistrar], [AddTool] for every tool,
-// [Registrar.Finish], then [Registrar.Install] for each server. Every tool a
-// server offers must go through [AddTool]: a tool added straight to an
-// [mcp.Server] bypasses the policy. A zero Registrar is not usable. All
-// methods are safe for concurrent use.
+// [Registrar.Finish], then [Registrar.Install] for each server. Install seals
+// each server: only the exposed tools are listed or callable on it, so a tool
+// added to it some other way (with [mcp.AddTool] or [mcp.Server.AddTool]) is
+// neither. A server that Install never saw is not covered. A zero Registrar is
+// not usable. All methods are safe for concurrent use.
 type Registrar struct {
 	reg     *registry
 	toolset string // empty for the root registrar, whose tools are core tools
@@ -50,11 +57,23 @@ type registry struct {
 	deny     map[string]bool
 
 	declared   map[string]bool // toolsets named by Toolset
-	tools      map[string]bool // registered name to exposed
+	tools      map[string]toolEntry
 	installers []func(*mcp.Server)
-	shadow     *mcp.Server // created on first use
+	cache      *mcp.SchemaCache // derives every schema, shadow and installed
+	shadow     *mcp.Server      // holds every registered tool; created on first use
 	finished   bool
 	finishErr  error
+
+	// exposedSet holds the exposed names. Finish builds it once, when it
+	// succeeds, and nothing changes it afterwards, so a seal reads it without
+	// the lock.
+	exposedSet map[string]bool
+}
+
+// toolEntry is what the registry keeps per registered name.
+type toolEntry struct {
+	class   Class
+	exposed bool
 }
 
 // NewRegistrar returns a registrar for p. It returns the [Policy.Validate]
@@ -69,7 +88,8 @@ func NewRegistrar(p *Policy) (*Registrar, error) {
 		allow:    setOf(p.Allow),
 		deny:     setOf(p.Deny),
 		declared: map[string]bool{},
-		tools:    map[string]bool{},
+		tools:    map[string]toolEntry{},
+		cache:    mcp.NewSchemaCache(),
 	}
 	for _, c := range p.Classes {
 		reg.classes[c] = true
@@ -113,7 +133,9 @@ func (r *Registrar) Toolset(name string) *Registrar {
 // AddTool checks a tool, decides whether the policy exposes it, and keeps what
 // [Registrar.Install] needs to add it to a server. It takes the arguments of
 // [mcp.AddTool] plus the class, and it derives the tool's schemas the same
-// way, on a private server, whether or not the tool is exposed: a schema the
+// way, on a private server that keeps the derived tool (for
+// [Registrar.Tools]) and uses the registrar's schema cache (see
+// [Registrar.SchemaCache]), whether or not the tool is exposed: a schema the
 // SDK rejects panics here under every policy.
 //
 // AddTool keeps a copy of t (name, annotations with their pointer hints,
@@ -121,10 +143,11 @@ func (r *Registrar) Toolset(name string) *Registrar {
 // shared, so do not change them after the call. The copy of Meta is one level
 // deep.
 //
-// AddTool panics on a nil or nameless tool, a nil handler, a nil or invalid
-// class, nil annotations or annotations that do not fit the class (see
-// [Check]), a name that is already registered (exposed or hidden), and a call
-// after [Registrar.Finish].
+// AddTool panics on a nil tool, a name that is not a valid MCP tool name (1 to
+// 128 bytes of ASCII letters, digits, "_", "-" and "."), a nil handler, a nil
+// or invalid class, nil annotations or annotations that do not fit the class
+// (see [Check]), a name that is already registered (exposed or hidden), and a
+// call after [Registrar.Finish].
 func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	reg := r.registry()
 	reg.mu.Lock()
@@ -134,9 +157,11 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 		panic("policy: AddTool after Finish")
 	case t == nil:
 		panic("policy: AddTool: nil tool")
-	case t.Name == "":
-		panic("policy: AddTool: tool has no name")
-	case h == nil:
+	}
+	if err := toolname.Check(t.Name); err != nil {
+		panic(fmt.Sprintf("policy: AddTool %q: invalid tool name: %v", t.Name, err))
+	}
+	if h == nil {
 		panic(fmt.Sprintf("policy: AddTool %q: nil handler", t.Name))
 	}
 	if err := Check(c, t.Annotations); err != nil {
@@ -146,25 +171,34 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 		panic(fmt.Sprintf("policy: AddTool %q: duplicate tool name", t.Name))
 	}
 
-	checkSchemas(reg, t, h)
+	tt := copyTool(t)
+	if reflect.TypeFor[In]() == reflect.TypeFor[any]() && tt.InputSchema == nil {
+		// The SDK would put a new *jsonschema.Schema here on every call
+		// (go-sdk v1.8.0 mcp/server.go:369-371), and a schema cache stores each
+		// provided pointer (:574-577), so one entry would be added for every
+		// server Install is called for. A map is remarshaled each time and
+		// never stored (:557-561,574-577), and it lists as the same
+		// {"type":"object"}.
+		tt.InputSchema = map[string]any{"type": "object"}
+	}
+	checkSchemas(reg, &tt, h)
 	exposed := reg.decide(c, r.toolset, t.Name)
-	reg.tools[t.Name] = exposed
+	reg.tools[t.Name] = toolEntry{class: c, exposed: exposed}
 	if exposed {
-		tt := copyTool(t)
 		reg.installers = append(reg.installers, func(s *mcp.Server) { mcp.AddTool(s, &tt, h) })
 	}
 }
 
-// checkSchemas adds tool to the shadow server and removes it again, which
-// panics when the SDK cannot derive the tool's schemas. The SDK copies the tool
-// before it derives (go-sdk v1.8.0 mcp/server.go:366), so the caller's tool is
-// not changed.
+// checkSchemas adds tool to the shadow server, which panics when the SDK
+// cannot derive the tool's schemas. The shadow server keeps the tool, so
+// [Registrar.Tools] can list it. The SDK copies the tool before it derives
+// (go-sdk v1.8.0 mcp/server.go:366), so the caller's tool is not changed.
 func checkSchemas[In, Out any](reg *registry, tool *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	if reg.shadow == nil {
-		reg.shadow = mcp.NewServer(&mcp.Implementation{Name: "ruori-policy-check", Version: "v0"}, nil)
+		reg.shadow = mcp.NewServer(&mcp.Implementation{Name: "ruori-policy-check", Version: "v0"},
+			&mcp.ServerOptions{SchemaCache: reg.cache})
 	}
 	mcp.AddTool(reg.shadow, tool, h)
-	reg.shadow.RemoveTools(tool.Name)
 }
 
 // decide reports whether the policy exposes a tool, from the tool's own class,
@@ -236,28 +270,57 @@ func (r *Registrar) Finish() error {
 	}
 	reg.finished = true
 	reg.finishErr = errors.Join(errs...)
+	if reg.finishErr == nil {
+		reg.exposedSet = map[string]bool{}
+		for name, e := range reg.tools {
+			if e.exposed {
+				reg.exposedSet[name] = true
+			}
+		}
+	}
 	return reg.finishErr
 }
 
-// Install adds every exposed tool to s. It panics, before it adds anything,
-// when s is nil and unless [Registrar.Finish] has returned nil, so no tool
-// reaches a server before the policy is validated, and a failed or missing
-// Finish leaves nothing on a server. It can be called for any number of
-// servers, concurrently. A tool that is not exposed is on no server, so a
-// client that calls it gets the SDK's unknown-tool error. Install does not
-// hold the registrar's lock while it adds tools to s, so code the server runs
+// Install seals s and adds every exposed tool to it. It panics, before it
+// touches s, when s is nil and unless [Registrar.Finish] has returned nil, so
+// no tool reaches a server before the policy is validated, and a failed or
+// missing Finish leaves nothing on a server.
+//
+// The seal is receiving middleware that lists only the exposed tools and
+// refuses a call to any other name with the SDK's unknown-tool error, whatever
+// put the tool on the server. A tool that is not exposed is also on no server
+// through Install, so a call to it is refused either way. The seal checks
+// names only: a tool added to s under an exposed name replaces the registered
+// one, and the seal lets it through. It filters each page after the SDK has
+// cut the page (go-sdk v1.8.0 mcp/server.go:979-985), so a server with a small
+// [mcp.ServerOptions] PageSize can answer a page with fewer tools than the
+// page size, or none, together with a cursor; a client that follows cursors
+// sees the same set.
+//
+// Install can be called for any number of servers, concurrently, and more than
+// once for one server: the tools are replaced and the seal is idempotent. For
+// a server built per request, pass [Registrar.SchemaCache] in
+// [mcp.ServerOptions] so the server derives no schema again. Install does not
+// hold the registrar's lock while it adds to s, so code the server runs
 // meanwhile (its logger, for one) may call Finish, Install and the queries
 // without deadlocking.
 func (r *Registrar) Install(s *mcp.Server) {
-	for _, install := range r.finishedInstallers(s) {
+	f := r.finishedState(s)
+	s.AddReceivingMiddleware(seal(f.exposed))
+	for _, install := range f.installers {
 		install(s)
 	}
 }
 
-// finishedInstallers returns the installers once Finish has returned nil. The
-// list cannot change after Finish (AddTool panics then), so the caller runs it
-// without the lock.
-func (r *Registrar) finishedInstallers(s *mcp.Server) []func(*mcp.Server) {
+// frozen is what Install needs from a finished registry. Nothing in it
+// changes after Finish, so Install uses it without the lock.
+type frozen struct {
+	installers []func(*mcp.Server)
+	exposed    map[string]bool
+}
+
+// finishedState returns the frozen state once Finish has returned nil.
+func (r *Registrar) finishedState(s *mcp.Server) frozen {
 	reg := r.registry()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
@@ -267,7 +330,68 @@ func (r *Registrar) finishedInstallers(s *mcp.Server) []func(*mcp.Server) {
 	if !reg.finished || reg.finishErr != nil {
 		panic("policy: Install before a successful Finish")
 	}
-	return reg.installers
+	return frozen{installers: reg.installers, exposed: reg.exposedSet}
+}
+
+// The method names the seal acts on, from go-sdk v1.8.0 mcp/protocol.go:2322
+// and :2336.
+const (
+	methodCallTool  = "tools/call"
+	methodListTools = "tools/list"
+)
+
+// seal returns middleware that hides every tool outside exposed. It reads
+// exposed without a lock and never changes it.
+func seal(exposed map[string]bool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			switch method {
+			case methodCallTool:
+				if err := checkCall(exposed, req); err != nil {
+					return nil, err
+				}
+			case methodListTools:
+				res, err := next(ctx, method, req)
+				if err != nil {
+					return res, err
+				}
+				return filterList(exposed, res)
+			}
+			return next(ctx, method, req)
+		}
+	}
+}
+
+// checkCall returns the SDK's unknown-tool error (go-sdk v1.8.0
+// mcp/server.go:1007-1011) for a call to a name outside exposed. A request that
+// is not a call with params has no exposed name, so it is refused the same way.
+func checkCall(exposed map[string]bool, req mcp.Request) error {
+	name := ""
+	if call, ok := req.(*mcp.CallToolRequest); ok && call != nil && call.Params != nil {
+		name = call.Params.Name
+	}
+	if exposed[name] {
+		return nil
+	}
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
+}
+
+// filterList returns a copy of a tools/list result that holds only the tools
+// in exposed. The SDK's result is not changed. A result of another type is an
+// error, so a listing is never passed through unfiltered.
+func filterList(exposed map[string]bool, res mcp.Result) (mcp.Result, error) {
+	list, ok := res.(*mcp.ListToolsResult)
+	if !ok || list == nil {
+		return nil, fmt.Errorf("policy: seal: unexpected %T result for %s", res, methodListTools)
+	}
+	out := *list
+	out.Tools = make([]*mcp.Tool, 0, len(list.Tools))
+	for _, tool := range list.Tools {
+		if tool != nil && exposed[tool.Name] {
+			out.Tools = append(out.Tools, tool)
+		}
+	}
+	return &out, nil
 }
 
 // IsExposed reports whether a registered tool is exposed. The answer is final
@@ -276,8 +400,80 @@ func (r *Registrar) IsExposed(name string) bool {
 	reg := r.registry()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
-	return reg.tools[name]
+	return reg.tools[name].exposed
 }
+
+// ClassOf returns the class a registered tool was declared with, hidden tools
+// included, and false for a name that is not registered. The answer does not
+// depend on the policy. A server can pin its naming rules to it, for example
+// that every tool whose name starts with "delete_" is a [Delete] tool, which
+// [Check] does not do: a [Write] tool may have any DestructiveHint.
+func (r *Registrar) ClassOf(name string) (Class, bool) {
+	reg := r.registry()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	e, ok := reg.tools[name]
+	return e.class, ok
+}
+
+// Tools returns every registered tool, hidden ones included, as a client would
+// list it from a server that exposes all of them: with the schemas the SDK
+// derived and the annotations as they were checked. The tools are sorted by
+// name and are new values on every call, so a caller can change them. The set
+// does not depend on the policy.
+//
+// Call it after [Registrar.Finish] for the final set. It is meant for tests,
+// for example to lint the whole registered set with mcptest.Lint, because
+// mcptest.ListTools on a server sees only the exposed tools. It lists over an
+// in-memory session, so it returns an error when ctx ends or the listing fails.
+func (r *Registrar) Tools(ctx context.Context) ([]*mcp.Tool, error) {
+	reg := r.registry()
+	reg.mu.RLock()
+	shadow := reg.shadow
+	reg.mu.RUnlock()
+	if shadow == nil {
+		return nil, nil
+	}
+	tools, err := listAll(ctx, shadow)
+	if err != nil {
+		return nil, fmt.Errorf("policy: list registered tools: %w", err)
+	}
+	slices.SortFunc(tools, func(a, b *mcp.Tool) int { return strings.Compare(a.Name, b.Name) })
+	return tools, nil
+}
+
+// listAll lists every tool s offers over an in-memory session, following the
+// pagination, and closes the session.
+func listAll(ctx context.Context, s *mcp.Server) ([]*mcp.Tool, error) {
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ss, err := s.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = ss.Close() }()
+	client := mcp.NewClient(&mcp.Implementation{Name: "ruori-policy-list", Version: "v0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cs.Close() }()
+	var tools []*mcp.Tool
+	for tool, err := range cs.Tools(ctx, nil) {
+		if err != nil {
+			return nil, err
+		}
+		tools = append(tools, tool)
+	}
+	return tools, nil
+}
+
+// SchemaCache returns the cache the registrar derived every tool's schemas
+// with. Pass it as [mcp.ServerOptions].SchemaCache to a server that
+// [Registrar.Install] fills, so the server finds the schemas already derived
+// instead of deriving them again: this matters for a server built per request.
+// It is the same cache for every registrar that shares state with r, and it is
+// never nil.
+func (r *Registrar) SchemaCache() *mcp.SchemaCache { return r.registry().cache }
 
 // Exposed returns the sorted names of the exposed tools, in a new slice. Use
 // it to build server instructions and prompt lists before the server exists.
@@ -293,7 +489,7 @@ func (r *Registrar) names(exposed bool) []string {
 	defer reg.mu.RUnlock()
 	var names []string
 	for name, e := range reg.tools {
-		if e == exposed {
+		if e.exposed == exposed {
 			names = append(names, name)
 		}
 	}

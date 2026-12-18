@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/internal/toolname"
 )
 
 // Rule names, as they appear in [Finding.Rule]. A rule added with [Check] or
@@ -332,13 +334,6 @@ func checkSchema(c *collector, rule, kind string, schema any, depth DescriptionD
 	}
 }
 
-// isNameRune reports whether r can be part of a tool name. It mirrors
-// validToolNameRune in go-sdk v1.8.0 (mcp/tool.go:189-194).
-func isNameRune(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
-		r == '_' || r == '-' || r == '.'
-}
-
 func mentionsSibling(t *mcp.Tool, tools []*mcp.Tool) bool {
 	for _, other := range tools {
 		if other.Name != "" && other.Name != t.Name && mentionsWord(t.Description, other.Name) {
@@ -359,7 +354,7 @@ func mentionsWord(s, name string) bool {
 		}
 		i += from
 		before, size := utf8.DecodeLastRuneInString(s[:i])
-		if (size == 0 || !isNameRune(before)) && endsWord(s[i+len(name):]) {
+		if (size == 0 || !toolname.IsRune(before)) && endsWord(s[i+len(name):]) {
 			return true
 		}
 		from = i + 1
@@ -373,10 +368,10 @@ func endsWord(rest string) bool {
 	case size == 0:
 		return true
 	case r != '.':
-		return !isNameRune(r)
+		return !toolname.IsRune(r)
 	}
 	next, size := utf8.DecodeRuneInString(rest[1:])
-	return size == 0 || !isNameRune(next)
+	return size == 0 || !toolname.IsRune(next)
 }
 
 func checkExpected(tools []*mcp.Tool, want map[string]*mcp.ToolAnnotations) []Finding {
