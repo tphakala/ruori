@@ -1,0 +1,256 @@
+package fence
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	// methodCallTool is the tool call method. The SDK keeps it unexported
+	// (mcp/protocol.go:2322, go-sdk v1.8.0).
+	methodCallTool = "tools/call"
+
+	openPrefix = `<untrusted-data source="`
+	openSuffix = `">`
+
+	// fenceLines is the line count of a fenced text: note, opening tag, body and
+	// closing tag.
+	fenceLines = 4
+)
+
+// fencedError is the error [Fence.Middleware] returns for a failed request that
+// is not a tools/call. Its text is what the client sees; Unwrap gives the error
+// the handler returned, so errors.Is and outer middleware still see it.
+type fencedError struct {
+	text string
+	err  error
+}
+
+func (e *fencedError) Error() string { return e.text }
+
+func (e *fencedError) Unwrap() error { return e.err }
+
+// Middleware returns receiving middleware that keeps upstream text out of a
+// client's view unfenced. Add it with (*mcp.Server).AddReceivingMiddleware;
+// adding it twice gives the same output as once. It panics on a nil or
+// zero-value Fence.
+//
+// For tools/call:
+//
+//   - An error that is a *jsonrpc.Error, with or without wrappers, is returned
+//     as that protocol error alone.
+//   - An error that holds a [*RefusalError] or a [*MarshalError] becomes an
+//     error result with that error's own text, unfenced; wrapper text is
+//     dropped.
+//   - Any other error becomes an error result with its text fenced. An error
+//     whose Error method panics becomes a [*MarshalError] for its type.
+//   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
+//     SetError as the only text, and otherwise has each text block that is not a
+//     fence made by this package fenced. Other content types are left as they
+//     are.
+//   - A result with a fenced text block loses its structuredContent and the
+//     unfenced text block the SDK adds as a copy of it, so the data reaches the
+//     client once.
+//   - Any other result passes unchanged. A result the handler returned is never
+//     modified; the middleware copies it first.
+//
+// For every other method a failed request gets the same error rules: a
+// *jsonrpc.Error passes alone, and any other error becomes an error that reads
+// as the refusal's own text or as the fenced error text and unwraps to the
+// original. A successful result passes unchanged.
+//
+// The error recorded with SetError on a result, and the error a failed request
+// unwraps to, still hold the handler's error for middleware added later.
+func (f *Fence) Middleware() mcp.Middleware {
+	f.mustInit()
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if method == methodCallTool {
+				return f.toolOutcome(res, err)
+			}
+			if err != nil {
+				return nil, f.requestError(err)
+			}
+			return res, nil
+		}
+	}
+}
+
+// toolOutcome applies the tools/call rules to what the next handler returned.
+func (f *Fence) toolOutcome(res mcp.Result, err error) (mcp.Result, error) {
+	if err != nil {
+		if w, ok := errors.AsType[*jsonrpc.Error](err); ok && w != nil {
+			return nil, w
+		}
+		text, kept := f.clientText(err)
+		out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+		out.SetError(kept)
+		return out, nil
+	}
+	ctr, ok := res.(*mcp.CallToolResult)
+	switch {
+	case !ok || ctr == nil:
+		return res, nil
+	case ctr.IsError:
+		return f.errorResult(ctr), nil
+	case ctr.StructuredContent != nil:
+		return f.withoutCopy(ctr), nil
+	}
+	return res, nil
+}
+
+// requestError applies the rules for a failed request that is not a tools/call.
+func (f *Fence) requestError(err error) error {
+	if w, ok := errors.AsType[*jsonrpc.Error](err); ok && w != nil {
+		return w
+	}
+	if done, ok := errors.AsType[*fencedError](err); ok && done != nil {
+		return done
+	}
+	text, kept := f.clientText(err)
+	return &fencedError{text: text, err: kept}
+}
+
+// ownError returns the [*RefusalError] or [*MarshalError] found in err's chain,
+// or nil. A typed nil pointer counts as not found: calling its Error method
+// would panic.
+func ownError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if e, ok := errors.AsType[*RefusalError](err); ok && e != nil {
+		return e
+	}
+	if e, ok := errors.AsType[*MarshalError](err); ok && e != nil {
+		return e
+	}
+	return nil
+}
+
+// clientText returns the text a client may see for err, and the error to
+// record for server-side logging: err itself, or a [*MarshalError] around it
+// when its Error method panics. The text is the own text of a refusal or marshal
+// error found in err, and the fenced Error text otherwise.
+func (f *Fence) clientText(err error) (text string, kept error) {
+	if own := ownError(err); own != nil {
+		return own.Error(), err
+	}
+	s, ok := errorString(err)
+	if !ok {
+		me := &MarshalError{Type: fmt.Sprintf("%T", err), err: err}
+		text = me.Error()
+		return text, me
+	}
+	return f.Text(s), err
+}
+
+// errorResult returns a copy of the error result res with only fenced or own
+// text left, and no structuredContent.
+func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
+	out := *res
+	out.StructuredContent = nil
+	if own := ownError(res.GetError()); own != nil {
+		out.Content = []mcp.Content{&mcp.TextContent{Text: own.Error()}}
+		return &out
+	}
+	copyText := structuredText(res.StructuredContent)
+	out.Content = make([]mcp.Content, 0, len(res.Content))
+	for _, c := range res.Content {
+		tc, ok := c.(*mcp.TextContent)
+		switch {
+		case !ok || tc == nil:
+			out.Content = append(out.Content, c)
+		case copyText != "" && tc.Text == copyText:
+		case f.isFenced(tc.Text):
+			out.Content = append(out.Content, c)
+		default:
+			fenced := *tc
+			fenced.Text = f.Text(tc.Text)
+			out.Content = append(out.Content, &fenced)
+		}
+	}
+	return &out
+}
+
+// withoutCopy returns res, or when it holds a fenced text block, a copy of it
+// without structuredContent and without the unfenced text block that repeats
+// it.
+func (f *Fence) withoutCopy(res *mcp.CallToolResult) *mcp.CallToolResult {
+	if !slices.ContainsFunc(res.Content, f.isFencedBlock) {
+		return res
+	}
+	out := *res
+	out.StructuredContent = nil
+	copyText := structuredText(res.StructuredContent)
+	out.Content = slices.DeleteFunc(slices.Clone(res.Content), func(c mcp.Content) bool {
+		tc, ok := c.(*mcp.TextContent)
+		return ok && tc != nil && tc.Text == copyText
+	})
+	return &out
+}
+
+// structuredText returns the JSON text of v, which is the text block the SDK
+// adds next to structuredContent, or "" when v is nil or cannot be marshaled.
+func structuredText(v any) string {
+	if v == nil {
+		return ""
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func (f *Fence) isFencedBlock(c mcp.Content) bool {
+	tc, ok := c.(*mcp.TextContent)
+	return ok && tc != nil && f.isFenced(tc.Text)
+}
+
+// isFenced reports whether s is a fence this package could have written: four
+// lines, a note and an opening tag that are f's own or the default note for the
+// source the tag names, a body that is valid JSON without a raw "<", line
+// break, or rune the fence escapes, and the closing tag.
+//
+// Any one-line note is not enough: the note sits outside the tags, so accepting
+// one would let upstream text that imitates a fence put an instruction above a
+// harmless body.
+func (f *Fence) isFenced(s string) bool {
+	lines := strings.Split(s, "\n")
+	if len(lines) != fenceLines || lines[3] != closeTag {
+		return false
+	}
+	return f.ownHeader(lines[0], lines[1]) && cleanBody(lines[2])
+}
+
+// ownHeader reports whether note and open are the note and opening tag of f, or
+// of a fence for another valid source with the default note.
+func (f *Fence) ownHeader(note, open string) bool {
+	if note == f.note && open == f.open {
+		return true
+	}
+	source, ok := strings.CutPrefix(open, openPrefix)
+	if !ok {
+		return false
+	}
+	source, ok = strings.CutSuffix(source, openSuffix)
+	return ok && validSource(source) && note == defaultNote(source)
+}
+
+// cleanBody reports whether b is valid JSON on one line that holds no "<" and
+// no rune [escapeBody] rewrites.
+func cleanBody(b string) bool {
+	if !utf8.ValidString(b) || !json.Valid([]byte(b)) {
+		return false
+	}
+	return !strings.ContainsFunc(b, func(r rune) bool { return r == '<' || mustEscape(r) })
+}
