@@ -1,8 +1,8 @@
 // Package ruori is a shared library for Model Context Protocol servers built
 // on github.com/modelcontextprotocol/go-sdk.
 //
-// The root package holds no code. The functionality will live in small,
-// independent packages that consumers import one by one. Planned for v0.1.0:
+// The root package holds no code. The functionality lives in small,
+// independent packages that consumers import one by one:
 //
 //   - policy: tool classes, annotation presets and a registrar that decides
 //     which tools a server exposes.
