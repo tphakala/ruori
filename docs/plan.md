@@ -20,7 +20,7 @@ One module, `github.com/tphakala/ruori`, with small, independent packages. Consu
 - License Apache-2.0.
 - `go.mod` names the Go minor only (`go 1.27`) with no `toolchain` line. CI uses `setup-go` with `check-latest: true`. golangci-lint v2.16.0 or newer.
 - Dependencies: the standard library and go-sdk only. Require the lowest go-sdk version the code needs, so consumers on older go-sdk releases can still adopt it. The floor is go-sdk v1.8.0, the lowest version any consumer runs; every API the v0.1.0 packages use exists there. Dependabot ignores go-sdk so the floor only moves by decision. Whether that ignore also suppresses security update pull requests is not documented for a bare dependency name, so the weekly govulncheck run is the backstop: a reachable go-sdk advisory fails it and forces a floor decision.
-- The ruleguard lint rules live in `rules/`, a separate lint-only module, so the ruleguard DSL is a requirement of that module and never of ruori's. A root `go.work` joins the two modules because golangci-lint resolves the DSL import through the workspace. Consumers never see either, because Go ignores `go.work` in dependency modules and module zips exclude nested modules.
+- The ruleguard lint rules live in `rules/`, a separate lint-only module, so the ruleguard DSL is a requirement of that module and never of ruori's. A root `go.work` joins the two modules because golangci-lint resolves the DSL import through the workspace. Consumers never see either: module zips exclude nested modules, and `.gitattributes` marks `go.work` `export-ignore`, so it stays out of the zip as well (Go would ignore it in a dependency module anyway).
 - v0.x: breaking changes are allowed between minor releases and are called out in the release notes.
 
 ## Packages
