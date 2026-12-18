@@ -18,8 +18,11 @@ func AnnotateRead(title string) *mcp.ToolAnnotations {
 }
 
 // AnnotateCreate returns annotations for a [Write] tool that only adds
-// things: DestructiveHint false and IdempotentHint false. Every call returns a
-// new value.
+// things: DestructiveHint false and IdempotentHint false. A tool that removes
+// or overwrites data needs [AnnotateUpdate] or [AnnotateDelete], which set
+// DestructiveHint true; the destructive-name rule of package mcptest flags a
+// tool named like delete_x whose DestructiveHint is not true. Every call
+// returns a new value.
 func AnnotateCreate(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
 		Title:           title,

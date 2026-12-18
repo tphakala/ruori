@@ -13,8 +13,12 @@
 // [Registrar.IsExposed] to build the server's instructions and prompt list,
 // then [mcp.NewServer] and [Registrar.Install] for each server. Only exposed
 // tools reach a server, and nothing does before Finish succeeded, so a hidden
-// tool is unknown to every client. Every tool must go through [AddTool]: a
-// tool added straight to a server bypasses the policy.
+// tool is unknown to every client. Install also seals the server: a tool added
+// to it some other way is neither listed nor callable, and a server that
+// Install never saw is not covered. [Registrar.ClassOf] returns the class a
+// tool was declared with, [Registrar.Tools] lists every registered tool for a
+// test, and [Registrar.SchemaCache] is the cache to give a server built per
+// request.
 //
 // The classes, the exposure decision and the reasons for both are in
 // docs/design/policy.md.

@@ -1,13 +1,16 @@
 package policy_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -254,6 +257,23 @@ func TestInstalledToolIsTheCheckedCopy(t *testing.T) {
 		t.Fatalf("listed tool = %q with annotations %v", got.Name, got.Annotations)
 	}
 	wantOriginalTool(t, got)
+
+	// Tools lists the shadow server's copy, which is the checked tool too, and
+	// what it returns is the caller's to change.
+	for round := range 2 {
+		tools, err := r.Tools(t.Context())
+		if err != nil {
+			t.Fatalf("Tools round %d: %v", round, err)
+		}
+		if len(tools) != 1 || tools[0].Name != "original" || tools[0].Annotations == nil {
+			t.Fatalf("Tools round %d = %v, want the one tool original", round, tools)
+		}
+		wantOriginalTool(t, tools[0])
+		tools[0].Description = "changed by the caller"
+		tools[0].Annotations.Title = "Changed by the caller"
+		tools[0].Meta["k"] = "changed by the caller"
+		tools[0].Icons[0].Sizes[0] = "1x1"
+	}
 }
 
 func TestFinishReportsEveryUnknownName(t *testing.T) {
@@ -322,7 +342,15 @@ func TestRegistrarPanics(t *testing.T) {
 		want string
 	}{
 		{"nil tool", read, func(r *policy.Registrar) { add(r, policy.Read, nil) }, "nil tool"},
-		{"empty name", read, func(r *policy.Registrar) { add(r, policy.Read, readTool("")) }, "no name"},
+		{"empty name", read, func(r *policy.Registrar) { add(r, policy.Read, readTool("")) }, "invalid tool name: tool name is empty"},
+		{"name with a space", read, func(r *policy.Registrar) { add(r, policy.Read, readTool("list hosts")) }, "invalid tool name"},
+		{"name with a newline", read, func(r *policy.Registrar) { add(r, policy.Read, readTool("list\nhosts")) }, "invalid tool name"},
+		{"name with a closing tag", read, func(r *policy.Registrar) {
+			add(r, policy.Read, readTool("</untrusted-data>"))
+		}, "invalid tool name"},
+		{"name of 129 bytes", read, func(r *policy.Registrar) {
+			add(r, policy.Read, readTool(strings.Repeat("a", 129)))
+		}, "invalid tool name"},
 		{"nil handler", read, func(r *policy.Registrar) {
 			var h mcp.ToolHandlerFor[struct{}, any]
 			policy.AddTool(r, policy.Read, readTool("a"), h)
@@ -379,13 +407,16 @@ func TestRegistrarPanics(t *testing.T) {
 	// A registrar that NewRegistrar did not make is unusable, whatever method
 	// is called on it.
 	ops := map[string]func(r *policy.Registrar){
-		"AddTool":   func(r *policy.Registrar) { add(r, policy.Read, readTool("a")) },
-		"Toolset":   func(r *policy.Registrar) { r.Toolset("a") },
-		"Finish":    func(r *policy.Registrar) { _ = r.Finish() },
-		"Install":   func(r *policy.Registrar) { r.Install(newServer()) },
-		"Exposed":   func(r *policy.Registrar) { _ = r.Exposed() },
-		"Hidden":    func(r *policy.Registrar) { _ = r.Hidden() },
-		"IsExposed": func(r *policy.Registrar) { _ = r.IsExposed("a") },
+		"AddTool":     func(r *policy.Registrar) { add(r, policy.Read, readTool("a")) },
+		"Toolset":     func(r *policy.Registrar) { r.Toolset("a") },
+		"Finish":      func(r *policy.Registrar) { _ = r.Finish() },
+		"Install":     func(r *policy.Registrar) { r.Install(newServer()) },
+		"Exposed":     func(r *policy.Registrar) { _ = r.Exposed() },
+		"Hidden":      func(r *policy.Registrar) { _ = r.Hidden() },
+		"IsExposed":   func(r *policy.Registrar) { _ = r.IsExposed("a") },
+		"ClassOf":     func(r *policy.Registrar) { _, _ = r.ClassOf("a") },
+		"Tools":       func(r *policy.Registrar) { _, _ = r.Tools(t.Context()) },
+		"SchemaCache": func(r *policy.Registrar) { _ = r.SchemaCache() },
 	}
 	receivers := map[string]*policy.Registrar{"nil": nil, "zero value": {}}
 	for opName, op := range ops {
@@ -703,5 +734,193 @@ func TestNewRegistrarRejectsForeignClass(t *testing.T) {
 				t.Errorf("NewRegistrar = %v, %v; want nil and an error", r, err)
 			}
 		})
+	}
+}
+
+func TestClassOf(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		toolset string // empty to query through the root registrar
+		want    policy.Class
+		ok      bool
+	}{
+		{"doctor", "", policy.Read, true},
+		{"ipam_delete", "ipam", policy.Delete, true}, // hidden at AccessRead
+		{"ipam_create", "ipam", policy.Write, true},
+		{"dns_flush", "dns", operate, true}, // custom class
+		{"no_such_tool", "", nil, false},
+		{"", "", nil, false},
+	}
+	for _, access := range []policy.Access{policy.AccessRead, policy.AccessFull} {
+		t.Run(access.String(), func(t *testing.T) {
+			t.Parallel()
+			r := newRegistrar(t, &policy.Policy{Classes: access.Classes()})
+			register(r, fixtureTools)
+			scoped := map[string]*policy.Registrar{"": r, "ipam": r.Toolset("ipam"), "dns": r.Toolset("dns")}
+			if err := r.Finish(); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+			for _, tc := range cases {
+				// Every registrar of the family answers the same.
+				for label, q := range map[string]*policy.Registrar{"root": r, "scoped": scoped[tc.toolset]} {
+					got, ok := q.ClassOf(tc.name)
+					if ok != tc.ok || got != tc.want {
+						t.Errorf("%s.ClassOf(%q) = %v, %v; want %v, %v", label, tc.name, got, ok, tc.want, tc.ok)
+					}
+				}
+			}
+		})
+	}
+}
+
+// listedInputProperties returns the names of the properties of a listed tool's
+// input schema.
+func listedInputProperties(t *testing.T, tool *mcp.Tool) []string {
+	t.Helper()
+	schema, ok := tool.InputSchema.(map[string]any)
+	if !ok {
+		t.Fatalf("tool %q input schema is %T, want a JSON object", tool.Name, tool.InputSchema)
+	}
+	props, _ := schema["properties"].(map[string]any)
+	return slices.Sorted(maps.Keys(props))
+}
+
+func TestToolsIncludesHiddenToolsWithDerivedSchemas(t *testing.T) {
+	t.Parallel()
+	type deleteByName struct {
+		Name string `json:"name" jsonschema:"name of the thing to delete"`
+	}
+	want := append(fixtureNames(), "ipam_purge")
+	slices.Sort(want)
+	for _, access := range []policy.Access{policy.AccessRead, policy.AccessFull} {
+		t.Run(access.String(), func(t *testing.T) {
+			t.Parallel()
+			r := newRegistrar(t, &policy.Policy{Classes: access.Classes()})
+			register(r, fixtureTools)
+			policy.AddTool(r.Toolset("ipam"), policy.Delete, fixtureTool("ipam_purge", policy.AnnotateDelete("Purge")),
+				func(context.Context, *mcp.CallToolRequest, deleteByName) (*mcp.CallToolResult, any, error) {
+					return &mcp.CallToolResult{}, nil, nil
+				})
+			if err := r.Finish(); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+			tools, err := r.Tools(t.Context())
+			if err != nil {
+				t.Fatalf("Tools: %v", err)
+			}
+			got := make([]string, len(tools))
+			for i, tool := range tools {
+				got[i] = tool.Name
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("Tools names = %v, want %v", got, want)
+			}
+			for _, tool := range tools {
+				wantProps := []string(nil)
+				if tool.Name == "ipam_purge" {
+					wantProps = []string{"name"}
+				}
+				if props := listedInputProperties(t, tool); !slices.Equal(props, wantProps) {
+					t.Errorf("tool %q input properties = %v, want %v", tool.Name, props, wantProps)
+				}
+			}
+		})
+	}
+}
+
+func TestToolsOfAnEmptyRegistrar(t *testing.T) {
+	t.Parallel()
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	if tools, err := r.Tools(t.Context()); err != nil || len(tools) != 0 {
+		t.Errorf("Tools of a registrar with no tools = %v, %v; want none and no error", tools, err)
+	}
+}
+
+func TestToolsReportsACanceledContext(t *testing.T) {
+	t.Parallel()
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	register(r, fixtureTools)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if tools, err := r.Tools(ctx); err == nil {
+		t.Errorf("Tools(canceled) = %v, nil; want an error", tools)
+	} else if !strings.Contains(err.Error(), "list registered tools") {
+		t.Errorf("Tools(canceled) error = %q, want it to say what failed", err)
+	}
+}
+
+func TestAnyInputToolListsObjectSchema(t *testing.T) {
+	t.Parallel()
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	var ran atomic.Int64
+	policy.AddTool(r, policy.Read, fixtureTool("any_tool", policy.AnnotateRead("any")),
+		func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, any, error) {
+			ran.Add(1)
+			return &mcp.CallToolResult{}, nil, nil
+		})
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	for i := range 3 {
+		s := mcp.NewServer(&mcp.Implementation{Name: "per-request", Version: "v0"},
+			&mcp.ServerOptions{SchemaCache: r.SchemaCache()})
+		r.Install(s)
+		tools := mcptest.ListTools(t, s)
+		if len(tools) != 1 {
+			t.Fatalf("server %d lists %d tools, want 1", i, len(tools))
+		}
+		raw, err := json.Marshal(tools[0].InputSchema)
+		if err != nil || string(raw) != `{"type":"object"}` {
+			t.Errorf("server %d input schema = %s, %v; want {\"type\":\"object\"}", i, raw, err)
+		}
+		if _, err := mcptest.Connect(t, s).CallTool(t.Context(), &mcp.CallToolParams{Name: "any_tool", Arguments: map[string]any{"x": 1}}); err != nil {
+			t.Errorf("server %d: CallTool: %v", i, err)
+		}
+	}
+	if got := ran.Load(); got != 3 {
+		t.Errorf("handler ran %d times, want 3", got)
+	}
+}
+
+func TestSchemaCacheIsShared(t *testing.T) {
+	t.Parallel()
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessFull.Classes()})
+	cache := r.SchemaCache()
+	if cache == nil {
+		t.Fatal("SchemaCache() is nil before the first AddTool")
+	}
+	if scoped := r.Toolset("ipam").SchemaCache(); scoped != cache {
+		t.Error("a scoped registrar returned another cache")
+	}
+	type byName struct {
+		Name string `json:"name" jsonschema:"the name"`
+	}
+	policy.AddTool(r, policy.Read, fixtureTool("get_by_name", policy.AnnotateRead("get")),
+		func(context.Context, *mcp.CallToolRequest, byName) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{}, nil, nil
+		})
+	register(r, fixtureTools)
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if r.SchemaCache() != cache {
+		t.Error("SchemaCache() changed between calls")
+	}
+
+	build := func(opts *mcp.ServerOptions) []byte {
+		s := mcp.NewServer(&mcp.Implementation{Name: "cache-test", Version: "v0"}, opts)
+		r.Install(s)
+		raw, err := json.Marshal(mcptest.ListTools(t, s))
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		return raw
+	}
+	plain := build(nil)
+	for round := range 2 {
+		if got := build(&mcp.ServerOptions{SchemaCache: cache}); !bytes.Equal(got, plain) {
+			t.Errorf("round %d: listing with the registrar's cache differs from the listing without it:\n%s\n%s", round, got, plain)
+		}
 	}
 }
