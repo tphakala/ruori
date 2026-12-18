@@ -603,6 +603,12 @@ func TestLintOptions(t *testing.T) {
 			nil,
 		},
 		{
+			"default warning takes a word after an en dash",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its numeric ID\u2013destructive." }),
+			nil,
+			nil,
+		},
+		{
 			"TitleIn(TitleTool) with only the annotation title", mutated(func(*clean) {}),
 			[]mcptest.Option{mcptest.TitleIn(mcptest.TitleTool)},
 			[]string{"create_vlan/title", "delete_vlan/title", "list_vlans/title"},
