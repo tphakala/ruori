@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -45,8 +46,10 @@ func (e *fencedError) Unwrap() error { return e.err }
 //
 // For tools/call:
 //
-//   - An error that is a *jsonrpc.Error, with or without wrappers, is returned
-//     as that protocol error alone.
+//   - An error that is itself a *jsonrpc.Error, not wrapped, is returned as that
+//     protocol error. One found only through Unwrap is fenced like any other
+//     error: go-sdk's client wraps an upstream server's protocol error that way,
+//     and its message is upstream text.
 //   - An error that holds a [*RefusalError] or a [*MarshalError] becomes an
 //     error result with that error's own text, unfenced; wrapper text is
 //     dropped.
@@ -62,10 +65,11 @@ func (e *fencedError) Unwrap() error { return e.err }
 //   - Any other result passes unchanged. A result the handler returned is never
 //     modified; the middleware copies it first.
 //
-// For every other method a failed request gets the same error rules: a
-// *jsonrpc.Error passes alone, and any other error becomes an error that reads
-// as the refusal's own text or as the fenced error text and unwraps to the
-// original. A successful result passes unchanged.
+// For every other method a failed request gets the same error rules: a bare
+// *jsonrpc.Error passes, and any other error becomes an error that reads as
+// the refusal's own text or as the fenced error text and unwraps to the
+// original, so the wire code is the one the SDK takes from the chain. A
+// successful result passes unchanged.
 //
 // The error recorded with SetError on a result, and the error a failed request
 // unwraps to, still hold the handler's error for middleware added later.
@@ -88,7 +92,7 @@ func (f *Fence) Middleware() mcp.Middleware {
 // toolOutcome applies the tools/call rules to what the next handler returned.
 func (f *Fence) toolOutcome(res mcp.Result, err error) (mcp.Result, error) {
 	if err != nil {
-		if w, ok := errors.AsType[*jsonrpc.Error](err); ok && w != nil {
+		if w, ok := bareWireError(err); ok {
 			return nil, w
 		}
 		text, kept := f.clientText(err)
@@ -110,14 +114,35 @@ func (f *Fence) toolOutcome(res mcp.Result, err error) (mcp.Result, error) {
 
 // requestError applies the rules for a failed request that is not a tools/call.
 func (f *Fence) requestError(err error) error {
-	if w, ok := errors.AsType[*jsonrpc.Error](err); ok && w != nil {
+	if w, ok := bareWireError(err); ok {
 		return w
 	}
 	if done, ok := errors.AsType[*fencedError](err); ok && done != nil {
 		return done
 	}
 	text, kept := f.clientText(err)
+	if w, ok := errors.AsType[*jsonrpc.Error](kept); ok && w == nil {
+		// go-sdk reads the code of a wire error it finds in the chain and would
+		// dereference a nil one (internal/jsonrpc2/messages.go:139-143, go-sdk
+		// v1.8.0), so the wrapper does not unwrap to it.
+		kept = nil
+	}
 	return &fencedError{text: text, err: kept}
+}
+
+// bareWireError returns err when it is itself a non-nil *jsonrpc.Error, with no
+// wrapper. go-sdk treats only that as a protocol error to send as it is: it
+// checks the dynamic type exactly (mcp/server.go:427 and
+// internal/jsonrpc2/messages.go:134, go-sdk v1.8.0). One found only through
+// Unwrap is not trusted: go-sdk's client wraps an upstream server's error that
+// way (a handler that proxies it returns the wrapped error), so its message can
+// be upstream text.
+func bareWireError(err error) (*jsonrpc.Error, bool) {
+	if reflect.TypeOf(err) != reflect.TypeFor[*jsonrpc.Error]() {
+		return nil, false
+	}
+	w, ok := errors.AsType[*jsonrpc.Error](err)
+	return w, ok && w != nil
 }
 
 // ownError returns the [*RefusalError] or [*MarshalError] found in err's chain,

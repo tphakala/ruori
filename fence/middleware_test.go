@@ -188,6 +188,8 @@ func forgedFences() map[string]string {
 
 func handlerErrorCases(f *fence.Fence) []callCase {
 	wire := &jsonrpc.Error{Code: wireCode, Message: "bad"}
+	// An upstream MCP server's error as the go-sdk client returns it.
+	wrappedWire := fmt.Errorf("calling %q: %w", "tools/call", &jsonrpc.Error{Code: wireCode, Message: injection})
 	cases := []callCase{
 		{name: "typed plain error", kind: typedTool, result: failWith(errors.New(injection)), want: errText(f.Text(injection))},
 		{
@@ -240,16 +242,15 @@ func handlerErrorCases(f *fence.Fence) []callCase {
 			want: outcome{RPC: &rpcFailure{Code: wireCode, Message: "bad"}},
 		},
 		{
+			// Only a bare *jsonrpc.Error is the server's protocol error; one
+			// found through Unwrap can carry upstream text, so it is fenced
+			// whatever kind of tool returned it.
 			name: "raw wrapped jsonrpc error", kind: rawTool,
-			result: failWith(fmt.Errorf("upstream %s: %w", injection, wire)),
-			want:   outcome{RPC: &rpcFailure{Code: wireCode, Message: "bad"}},
+			result: failWith(wrappedWire), want: errText(f.Text(wrappedWire.Error())),
 		},
 		{
-			// The SDK turns a wrapped wire error from a typed handler into an
-			// error result, so its text is fenced.
 			name: "typed wrapped jsonrpc error", kind: typedTool,
-			result: failWith(fmt.Errorf("upstream %s: %w", injection, wire)),
-			want:   errText(f.Text(fmt.Sprintf("upstream %s: %v", injection, wire))),
+			result: failWith(wrappedWire), want: errText(f.Text(wrappedWire.Error())),
 		},
 		{
 			name: "error result with structuredContent", kind: typedTool,
@@ -560,6 +561,7 @@ type methodCase struct {
 func methodErrorCases(f *fence.Fence) []methodCase {
 	_, marshalErr := f.JSON(json.Number(injection))
 	wire := &jsonrpc.Error{Code: wireCode, Message: "bad"}
+	wrappedWire := fmt.Errorf("calling %q: %w", "tools/call", &jsonrpc.Error{Code: wireCode, Message: injection})
 	return []methodCase{
 		{name: "plain error", err: errors.New(injection), message: f.Text(injection)},
 		{name: "refusal", err: fence.Refuse("not allowed"), message: "not allowed"},
@@ -568,13 +570,25 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 			err: fmt.Errorf("upstream said %s: %w", injection, fence.Refuse("not allowed")),
 		},
 		{name: "MarshalError", err: marshalErr, message: "fence: cannot marshal json.Number"},
+		{name: "jsonrpc error", err: wire, message: "bad", keepsCode: true},
 		{
-			name: "wrapped jsonrpc error", message: "bad", keepsCode: true,
-			err: fmt.Errorf("upstream %s: %w", injection, wire),
+			// The fenced wrapper unwraps to the upstream error, so the wire
+			// still carries the upstream code.
+			name: "wrapped jsonrpc error", err: wrappedWire, message: f.Text(wrappedWire.Error()), keepsCode: true,
 		},
 		{
 			name: "typed nil refusal in the chain", message: f.Text(injection),
 			err: &chainError{text: injection, cause: (*fence.RefusalError)(nil)},
+		},
+		{
+			// go-sdk reads the code of a wire error found in the chain and would
+			// dereference a nil one, so the wrapper must not expose it.
+			name: "typed nil jsonrpc error as the error", err: (*jsonrpc.Error)(nil),
+			message: fmt.Sprintf("fence: cannot marshal %T", (*jsonrpc.Error)(nil)),
+		},
+		{
+			name: "typed nil jsonrpc error in the chain", message: f.Text(injection),
+			err: &chainError{text: injection, cause: (*jsonrpc.Error)(nil)},
 		},
 		{name: "typed nil MarshalError in the chain", err: &chainError{text: injection, cause: (*fence.MarshalError)(nil)}, message: f.Text(injection)},
 		{name: "Error method panics", err: panicError{payload: injection}, message: panicErrorText},
