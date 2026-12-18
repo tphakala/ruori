@@ -3,8 +3,9 @@
 //
 // [Lint] returns every finding for a tool list, [AssertTools] reports them on a
 // testing.TB, and [Connect] and [ListTools] give a test the client side of a
-// server. The rules, their defaults and the options that change them are in
-// docs/design/mcptest.md.
+// server. [ExpectNames] checks the listed names against a set the test holds,
+// such as the tools a policy exposes. The rules, their defaults and the options
+// that change them are in docs/design/mcptest.md.
 package mcptest
 
 import (
@@ -64,6 +65,12 @@ func ListTools(tb testing.TB, s *mcp.Server) []*mcp.Tool {
 
 // AssertTools lints the tools s lists and reports each finding with tb.Errorf,
 // so one run shows every defect.
+//
+// It sees only what s lists. A server whose policy hides tools is linted on
+// the exposed subset, so build the server under test with a policy that
+// exposes every tool (every class, custom ones included, every toolset, empty
+// allow and deny lists), or lint the full registered set with [Lint] over
+// policy.Registrar.Tools.
 func AssertTools(tb testing.TB, s *mcp.Server, opts ...Option) {
 	tb.Helper()
 	for _, f := range Lint(ListTools(tb, s), opts...) {
