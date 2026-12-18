@@ -813,6 +813,7 @@ func TestUninitializedFencePanics(t *testing.T) {
 		"ErrorResult":  func(f *fence.Fence) { _, _, _ = f.ErrorResult("x") },
 		"Instructions": func(f *fence.Fence) { _ = f.Instructions() },
 		"WithMaxBytes": func(f *fence.Fence) { _ = f.WithMaxBytes(2048) },
+		"Middleware":   func(f *fence.Fence) { _ = f.Middleware() },
 	}
 	receivers := map[string]*fence.Fence{"nil": nil, "zero": {}}
 	for method, call := range methods {
