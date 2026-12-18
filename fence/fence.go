@@ -291,8 +291,9 @@ func mustEscape(r rune) bool {
 
 // escapeBody rewrites the runes of b for which mustEscape holds as lowercase
 // \uXXXX escapes (a surrogate pair above U+FFFF), and every invalid UTF-8
-// byte as \ufffd. json.Marshal leaves all of them raw, except the invalid
-// bytes of a json.RawMessage or MarshalJSON result, which it does not check.
+// byte as \ufffd. json.Marshal escapes the ASCII controls other than DEL,
+// U+2028 and U+2029 itself and leaves the rest raw, and it passes on the
+// invalid bytes of a json.RawMessage or MarshalJSON result unchecked.
 // The JSON structure is ASCII, so each such rune or byte is inside a string and
 // the result is the same JSON value.
 func escapeBody(b []byte) []byte {
@@ -303,7 +304,7 @@ func escapeBody(b []byte) []byte {
 	if i == len(b) {
 		return b
 	}
-	out := make([]byte, 0, len(b)+len(b)/8)
+	out := make([]byte, 0, len(b))
 	out = append(out, b[:i]...)
 	for i < len(b) {
 		r, size := utf8.DecodeRune(b[i:])
