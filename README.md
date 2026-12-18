@@ -22,36 +22,59 @@ The project is pre-release. Packages and release targets are listed below; the f
 
 ## Usage
 
-A server registers every tool through a `policy.Registrar`, which keeps the tools its policy disallows off the server, and returns upstream data through a `fence.Fence`:
+A server registers every tool through a `policy.Registrar`, which keeps the tools its policy disallows off the server, and returns upstream data through a `fence.Fence`, which the registrar also uses to fence every error the server returns:
 
 ```go
 data := fence.MustNew("inventory", "")
-r, err := policy.NewRegistrar(&policy.Policy{Classes: policy.AccessRead.Classes()})
+p := &policy.Policy{Classes: policy.AccessRead.Classes()}
+r, err := policy.NewRegistrar(p, data)
 if err != nil {
 	return err
 }
 policy.AddTool(r, policy.Read, listHostsTool, func(ctx context.Context, _ *mcp.CallToolRequest, in hostsInput) (*mcp.CallToolResult, any, error) {
 	hosts, err := client.Hosts(ctx, in.Space)
 	if err != nil {
-		return data.ErrorResult(err) // the upstream error text stays inside the fence
+		if apiErr, ok := errors.AsType[*apiError](err); ok {
+			return data.ErrorResult(apiErr.Message) // the API's own words, inside the fence
+		}
+		// Any other error can hold a URL with a key. Log it, and tell the
+		// client only what the server writes.
+		log.Printf("list_hosts: %v", err)
+		return nil, nil, fence.Refuse("inventory is unreachable")
 	}
-	return data.Result(hosts)
+	return data.Result(map[string]any{"space": in.Space, "hosts": hosts})
 })
 policy.AddTool(r, policy.Delete, deleteHostTool, deleteHost)
 if err := r.Finish(); err != nil {
 	return err // a typo in the policy's names stops startup
 }
-s := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: instructionsFor(r.Exposed()) + " " + data.Instructions()})
+log.Printf("access policy: %s; exposed %v; hidden %v", p, r.Exposed(), r.Hidden())
+s := mcp.NewServer(impl, &mcp.ServerOptions{
+	Instructions: instructionsFor(r.Exposed()) + " " + data.Instructions(),
+	SchemaCache:  r.SchemaCache(), // a server built per request finds the schemas already derived
+})
 r.Install(s)
 ```
 
-At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `ExampleNewRegistrar` in the `policy` package is the runnable version.
+At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `Install` also seals the server: a tool added to it some other way is neither listed nor callable. And it makes the server fence every error: a handler error, an argument error from the SDK and an error from a resource read all reach the client inside the fence, except a `fence.Refuse` error, which is the server's own words. `AccessRead` is the recommended default for a new server, so an unset environment exposes no write or delete tool. `ExampleNewRegistrar` in the `policy` package is the runnable version; keep the two in sync.
 
-A test checks the quality of every tool the server lists:
+One test lints the tools the server lists and checks that they are exactly the exposed ones. A second lints every registered tool, hidden ones included:
 
 ```go
 func TestToolQuality(t *testing.T) {
-	mcptest.AssertTools(t, newServer(t))
+	r := newRegistrar(t) // registers every tool under a policy that exposes all of them
+	s := newServer(t, r) // the server factory the program uses, which calls r.Install
+	mcptest.AssertTools(t, s, mcptest.ExpectNames(r.Exposed()...))
+}
+
+func TestRegisteredToolQuality(t *testing.T) {
+	tools, err := newRegistrar(t).Tools(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range mcptest.Lint(tools) {
+		t.Error(f)
+	}
 }
 ```
 
