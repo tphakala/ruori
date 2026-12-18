@@ -79,10 +79,7 @@ type lintOutput struct {
 // a finding with no want means a matcher fires where the probe did not
 // expect it (a false positive, or a probe line that needs a second want).
 func TestRulesFireOnProbe(t *testing.T) {
-	root := repoRoot(t)
-	bin := golangciLint(t, root)
-	mod := filepath.Join(root, "rules")
-
+	bin, mod := lintSetup(t)
 	out, stderr := runLinter(t, bin, mod, "gocritic", probeDir)
 	got := parseFindings(t, out, "gocritic", "ruleguard: ")
 	if len(got) == 0 {
@@ -98,12 +95,17 @@ func TestRulesFireOnProbe(t *testing.T) {
 // pattern or a widened allow list makes the import go unreported or unnamed
 // and fails the test.
 func TestDepguardDepsRuleRejectsProbe(t *testing.T) {
-	root := repoRoot(t)
-	bin := golangciLint(t, root)
-	mod := filepath.Join(root, "rules")
-
+	bin, mod := lintSetup(t)
 	out, _ := runLinter(t, bin, mod, "depguard", depguardProbeDir)
 	checkWants(t, parseFindings(t, out, "depguard", ""), readWants(t, filepath.Join(mod, depguardProbeDir)))
+}
+
+// lintSetup returns the golangci-lint binary and the rules module root, which
+// the probe tests run it from.
+func lintSetup(t *testing.T) (bin, mod string) {
+	t.Helper()
+	root := repoRoot(t)
+	return golangciLint(t, root), filepath.Join(root, "rules")
 }
 
 // runLinter runs golangci-lint from dir with only linter enabled over the
@@ -171,12 +173,12 @@ func checkWants(t *testing.T, got []finding, want []wantEntry) {
 // rulesNotProbed. It also fails when rulesNotProbed names a matcher that no
 // longer exists, so the list cannot go stale.
 func TestEveryRuleHasAProbe(t *testing.T) {
-	root := repoRoot(t)
-	rules := ruleFunctions(t, filepath.Join(root, "rules"))
+	mod := filepath.Join(repoRoot(t), "rules")
+	rules := ruleFunctions(t, mod)
 	if len(rules) == 0 {
 		t.Fatal("no matcher functions found in rules/*.go")
 	}
-	markers := ruleMarkers(t, filepath.Join(root, "rules", probeDir))
+	markers := ruleMarkers(t, filepath.Join(mod, probeDir))
 
 	for _, name := range rules {
 		if _, ok := markers[name]; ok {

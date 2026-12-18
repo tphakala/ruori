@@ -44,18 +44,15 @@ tasks:
       - go test -run='^$' -fuzz='^FuzzText$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
 
   vet:
-    desc: Run go vet for amd64 and arm64, and vet the rules module with the ruleguard tag
+    desc: Run go vet for amd64 and arm64 (the rules task vets the rules module)
     cmds:
       - GOARCH=amd64 go vet ./...
       - GOARCH=arm64 go vet ./...
-      - cd rules && go vet -tags ruleguard ./...
 
   # The root lint run (golangci-lint 2.16.0) loads the ruleguard matchers of
-  # rules/ through this workspace, because ruori's own go.mod does not require
-  # the DSL they import.
-  # go.work is gitignored because module zips carry every tracked file. `go work
-  # init` writes the running toolchain's full Go version, which is fine for a
-  # file that is never committed. An existing go.work is left alone.
+  # rules/ through go.work, because ruori's go.mod does not require the DSL they
+  # import. go.work is gitignored (module zips carry every tracked file), so the
+  # patch-level go line `go work init` writes never lands in the repository.
   work:
     desc: Create go.work joining the root and rules modules when it is missing
     cmds:

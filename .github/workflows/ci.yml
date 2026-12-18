@@ -131,11 +131,10 @@ jobs:
         env:
           GOLANGCI_LINT_REQUIRED: '1'
         run: go test -count=1 ./rulestest/
-      # Only the root lint needs a workspace: golangci-lint 2.16.0's ruleguard
-      # loader resolves the DSL import of rules/*.go through it. The steps above run
-      # before it exists, so they prove the rules module stands alone. go.work
-      # is not committed (module zips carry every tracked file), and this step
-      # fails if one is.
+      # Only the root lint needs a workspace: golangci-lint 2.16.0 resolves the
+      # DSL import of rules/*.go through it. The steps above run without one,
+      # so they show the rules module stands alone. go.work is not committed,
+      # and `go work init` fails if one is.
       - name: Create the Go workspace
         run: go work init . ./rules
       - name: Lint
