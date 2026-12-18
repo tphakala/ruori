@@ -60,7 +60,7 @@ type registry struct {
 	declared   map[string]bool // toolsets named by Toolset
 	tools      map[string]toolEntry
 	installers []func(*mcp.Server)
-	cache      *mcp.SchemaCache // derives every schema, shadow and installed
+	cache      *mcp.SchemaCache // used by the shadow server and by servers given SchemaCache
 	shadow     *mcp.Server      // holds every registered tool; created on first use
 	finished   bool
 	finishErr  error
@@ -301,10 +301,11 @@ func (r *Registrar) Finish() error {
 // Install can be called for any number of servers, concurrently, and more than
 // once for one server: the tools are replaced and the seal is idempotent. For
 // a server built per request, pass [Registrar.SchemaCache] in
-// [mcp.ServerOptions] so the server derives no schema again. Install does not
-// hold the registrar's lock while it adds to s, so code the server runs
-// meanwhile (its logger, for one) may call Finish, Install and the queries
-// without deadlocking.
+// [mcp.ServerOptions] so the server finds the schemas the registrar derived,
+// except a schema given as a map, such as the one an any-input tool gets, which
+// each server resolves itself. Install does not hold the registrar's lock
+// while it adds to s, so code the server runs meanwhile (its logger, for one)
+// may call Finish, Install and the queries without deadlocking.
 func (r *Registrar) Install(s *mcp.Server) {
 	f := r.finishedState(s)
 	s.AddReceivingMiddleware(seal(f.exposed))
@@ -471,9 +472,9 @@ func listAll(ctx context.Context, s *mcp.Server) ([]*mcp.Tool, error) {
 // SchemaCache returns the cache the registrar derived every tool's schemas
 // with. Pass it as [mcp.ServerOptions].SchemaCache to a server that
 // [Registrar.Install] fills, so the server finds the schemas already derived
-// instead of deriving them again: this matters for a server built per request.
-// It is the same cache for every registrar that shares state with r, and it is
-// never nil.
+// instead of deriving them again, except a schema given as a map: this matters
+// for a server built per request. It is the same cache for every registrar that
+// shares state with r, and it is never nil.
 func (r *Registrar) SchemaCache() *mcp.SchemaCache { return r.registry().cache }
 
 // Exposed returns the sorted names of the exposed tools, in a new slice. Use
