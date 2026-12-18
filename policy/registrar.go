@@ -46,7 +46,8 @@ type Registrar struct {
 
 // registry is the state a root registrar and its scoped registrars share. The
 // mutex is held for the whole of every method that touches it, except that
-// Install releases it before it adds tools to a server.
+// Install and Tools read what they need under it and release it before they
+// work with a server.
 type registry struct {
 	mu sync.RWMutex
 
