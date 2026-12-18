@@ -9,8 +9,8 @@ A server that exposes tools to a model should expose only the tools its operator
 - every tool is registered with an explicit class, and its annotations are checked against the class when it is registered;
 - a `Policy` (classes, toolsets, allow and deny lists) decides which tools are exposed;
 - the allowed tools are installed on a server, and the others never reach it, so `tools/list` does not show them and a call to one is an unknown-tool error;
-- `Install` seals the server, so a tool added to it some other way is neither listed nor callable;
-- `Install` also makes the server fence every error it returns, except a refusal the server writes itself, so upstream text in an error reaches the client as data.
+- `Install` seals the server, so a tool added to it some other way under a name the policy does not expose is neither listed nor callable;
+- `Install` also makes the server fence the errors it returns, except the server's own words (a `fence.Refuse` refusal, a fence marshal error, a bare protocol error), so upstream text in an error reaches the client as data.
 
 ## Flow: collect, validate, install
 
@@ -55,15 +55,15 @@ The middleware is added after `Finish` has been checked and before any tool, so 
 
 ## Fencing handler errors
 
-go-sdk sends the text of whatever error a handler returns, and an upstream error carries upstream text. `NewRegistrar` takes the `*fence.Fence` the server uses for its data, and `Install` adds that fence's middleware (`(*Fence).Middleware`, see `docs/design/fence.md`) to every server it installs on. The fence is a required argument, so there is no registrar that leaves errors unfenced: a server that returns only local data passes `fence.New` with its own name, and fencing its errors costs nothing. `NewRegistrar` calls `f.Middleware()` once, before it reads the policy, so a nil or zero-value fence panics there, as a programmer error, and the middleware is built once and shared by every server.
+go-sdk sends the text of whatever error a handler returns, and an upstream error carries upstream text. `NewRegistrar` takes the `*fence.Fence` the server uses for its data, and `Install` adds that fence's middleware (`(*Fence).Middleware`, see `docs/design/fence.md`) to every server it installs on. The fence is a required argument, so every registrar installs one: a server that returns only local data passes a fence of its own name (`fence.MustNew`), and its errors reach the client fenced like any other. `NewRegistrar` calls `f.Middleware()` once, before it reads the policy, so a nil or zero-value fence panics there, as a programmer error, and the middleware is built once and shared by every server.
 
 `Install` adds both middleware in one call, `s.AddReceivingMiddleware(seal, fenceMW)`, so the seal is the outer one: a call to a hidden name is answered by the seal and does not reach the fence. The order cannot be seen by a client, because the seal's refusal is a bare protocol error and the fence leaves a bare protocol error as it is. Installing twice stacks two fence middleware; the second recognizes the first one's output and leaves it alone.
 
-What a client sees, for every request method on a server `Install` saw, including a tool or resource added to it some other way:
+What a client sees, for every request method on a server `Install` saw, including a resource added to it some other way:
 
 - an error a handler returns, and an error go-sdk writes for a tool call (a bad argument, for one), is fenced text;
 - an error built with `fence.Refuse`, and a marshal error from the fence itself, is that error's own text, unfenced, because it names no upstream data;
-- a bare `*jsonrpc.Error` passes unchanged, which is how go-sdk's own protocol errors (an unknown tool, a resource that does not exist) and the seal's refusal reach the client. A `*jsonrpc.Error` inside a wrapper is not trusted: go-sdk's client wraps an upstream server's protocol error that way, so its text is fenced.
+- a bare `*jsonrpc.Error` passes unchanged, which is how go-sdk's own protocol errors (an unknown tool, a resource that does not exist) and the seal's refusal reach the client. A `*jsonrpc.Error` inside a wrapper is not trusted: go-sdk's client wraps an upstream server's protocol error that way, so its text is fenced. A handler must not return a bare `*jsonrpc.Error` built from upstream text.
 
 Successful resource contents and prompt messages are the handler's to fence, like a tool result. A handler classifies its errors: an error reply from the upstream API goes to the client as fenced text, and anything else (a transport failure, whose text can hold a URL with a key) is logged and answered with `fence.Refuse` and a message the handler wrote. Which errors are safe to return, and why, is in `docs/design/fence.md`.
 
@@ -161,7 +161,7 @@ One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool
 5. One registrar serves many servers, concurrently, each with the same exposed set.
 6. New classes never change what an existing `Access` level enables.
 7. On a server `Install` was called for, `tools/list` shows only the names `Exposed()` returns and `tools/call` for any other name gets the SDK's unknown-tool error, whatever put the tool on the server.
-8. On a server `Install` was called for, every error the server returns is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`, whatever put the handler on the server.
+8. On a server `Install` was called for, every error the server returns is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`.
 9. `ClassOf`, `Tools` and `SchemaCache` answer the same under every policy, because registration does not depend on it. `Tools` returns the checked copy of each tool, in new values on every call.
 
 ## Mapping a server onto the policy

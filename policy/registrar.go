@@ -37,8 +37,8 @@ const notCreated = "policy: Registrar not created by NewRegistrar"
 // The sequence is [NewRegistrar], [AddTool] for every tool,
 // [Registrar.Finish], then [Registrar.Install] for each server. Install seals
 // each server: only the exposed tools are listed or callable on it, so a tool
-// added to it some other way (with [mcp.AddTool] or [mcp.Server.AddTool]) is
-// neither. Install also makes each server fence the errors it returns, with
+// added to it some other way (with [mcp.AddTool] or [mcp.Server.AddTool]) under
+// a name the policy does not expose is neither. Install also makes each server fence the errors it returns, with
 // the fence given to [NewRegistrar]. A server that Install never saw has
 // neither. A zero Registrar is not usable. All methods are safe for concurrent
 // use.
@@ -81,8 +81,8 @@ type toolEntry struct {
 	exposed bool
 }
 
-// NewRegistrar returns a registrar for p whose servers fence every handler
-// error with f. It returns the [Policy.Validate] error for an invalid policy,
+// NewRegistrar returns a registrar for p whose servers fence the errors
+// they return with f. It returns the [Policy.Validate] error for an invalid policy,
 // and copies p, so changing p afterwards changes nothing.
 //
 // [Registrar.Install] adds [fence.Fence.Middleware] of f to every server, so
@@ -90,9 +90,10 @@ type toolEntry struct {
 // call, reaches the client inside the fence, and so does the text of an error
 // from any other request on that server, such as a resource read. The text of a
 // [fence.RefusalError], a [fence.MarshalError] or a bare protocol error is the
-// server's own and stays unfenced; a handler answers with [fence.Refuse] to say
-// something in the server's own voice. A server that returns only local data
-// passes a fence of its own name: fencing its errors costs nothing.
+// server's own and stays unfenced, so a handler does not build a protocol error
+// from upstream text; it answers with [fence.Refuse] to say something in the
+// server's own voice. A server that returns only local data
+// passes a fence of its own name.
 //
 // NewRegistrar panics, before it looks at p, on a nil or zero-value f.
 func NewRegistrar(p *Policy, f *fence.Fence) (*Registrar, error) {
@@ -311,7 +312,8 @@ func (r *Registrar) Finish() error {
 // fence sees the call. The seal's refusal is a bare protocol error, which the
 // fence leaves as it is, so the order does not change what a client sees. The
 // fence covers every request method: the error of a resource read or a prompt
-// on s is fenced too, and so is the error of a tool added to s some other way.
+// on s is fenced too, and so is the error of a tool added to s under an exposed
+// name, which the seal lets through (see below).
 //
 // The seal is receiving middleware that lists only the exposed tools and
 // refuses a call to any other name with the SDK's unknown-tool error, whatever

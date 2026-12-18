@@ -22,7 +22,7 @@ The project is pre-release. Packages and release targets are listed below; the f
 
 ## Usage
 
-A server registers every tool through a `policy.Registrar`, which keeps the tools its policy disallows off the server, and returns upstream data through a `fence.Fence`, which the registrar also uses to fence every error the server returns:
+A server registers every tool through a `policy.Registrar`, which keeps the tools its policy disallows off the server, and returns upstream data through a `fence.Fence`, which the registrar also uses to fence the errors the server returns:
 
 ```go
 data := fence.MustNew("inventory", "")
@@ -56,7 +56,7 @@ s := mcp.NewServer(impl, &mcp.ServerOptions{
 r.Install(s)
 ```
 
-At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `Install` also seals the server: a tool added to it some other way is neither listed nor callable. And it makes the server fence every error: a handler error, an argument error from the SDK and an error from a resource read all reach the client inside the fence, except a `fence.Refuse` error, which is the server's own words. `AccessRead` is the recommended default for a new server, so an unset environment exposes no write or delete tool. `ExampleNewRegistrar` in the `policy` package is the runnable version; keep the two in sync.
+At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `Install` also seals the server: a tool added to it some other way under a name the policy does not expose is neither listed nor callable. And it fences the errors the server returns: a handler error, an argument error from the SDK and an error from a resource read reach the client inside the fence. A `fence.Refuse` error and a fence marshal error are the server's own words and stay unfenced. So does a bare `*jsonrpc.Error`, such as the SDK's unknown-tool error, so a handler must not return one built from upstream text. `AccessRead` is the recommended default for a new server, so an unset environment exposes no write or delete tool. `ExampleNewRegistrar` in the `policy` package is the runnable version; keep the two in sync.
 
 One test lints the tools the server lists and checks that they are exactly the exposed ones. A second lints every registered tool, hidden ones included:
 

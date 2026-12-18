@@ -14,15 +14,17 @@
 // then [mcp.NewServer] and [Registrar.Install] for each server. Only exposed
 // tools reach a server, and nothing does before Finish succeeded, so a hidden
 // tool is unknown to every client. Install also seals the server: a tool added
-// to it some other way is neither listed nor callable, and a server that
-// Install never saw is not covered. [Registrar.ClassOf] returns the class a
+// to it some other way under a name the policy does not expose is neither
+// listed nor callable, and a server that Install never saw is not covered. [Registrar.ClassOf] returns the class a
 // tool was declared with, [Registrar.Tools] lists every registered tool for a
 // test, and [Registrar.SchemaCache] is the cache to give a server built per
 // request.
 //
 // [NewRegistrar] takes the fence.Fence of the server, and Install adds its
 // middleware to every server, so the text of an error reaches the client inside
-// the fence unless it is a fence.Refuse error, which is the server's own words.
+// the fence unless it is a fence.Refuse error, a fence marshal error or a bare
+// protocol error, which are the server's own words, so a handler does not build
+// one from upstream text.
 //
 // The classes, the exposure decision and the reasons for both are in
 // docs/design/policy.md.
