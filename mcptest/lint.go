@@ -163,11 +163,12 @@ func isHyphen(r rune) bool {
 
 // negated reports whether one of the last [negationWindow] whitespace-separated
 // words of before is a negator. The window stops at a word that ends a
-// sentence, which it does not include.
+// sentence or clause (a trailing ".", ",", ";", ":", "!" or "?"), which it does
+// not include.
 func negated(before string) bool {
 	words := strings.Fields(before)
 	for i := len(words) - 1; i >= 0 && i >= len(words)-negationWindow; i-- {
-		if strings.ContainsRune(".;:!?", rune(words[i][len(words[i])-1])) {
+		if strings.ContainsRune(".,;:!?", rune(words[i][len(words[i])-1])) {
 			return false
 		}
 		if isNegator(strings.TrimFunc(words[i], unicode.IsPunct)) {

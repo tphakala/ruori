@@ -135,7 +135,7 @@ func DefaultDestructiveWarning() [][]string {
 // A match does not count when "not", "no", "never", "non" or a word ending in
 // "n't" is one of the two whitespace-separated words before it, with
 // surrounding punctuation ignored; the window stops at a word that ends a
-// sentence (a trailing ".", ";", ":", "!" or "?"). So "This is not
+// sentence or clause (a trailing ".", ",", ";", ":", "!" or "?"). So "This is not
 // destructive" does not count, while "not used. Destructive" does. The rule is
 // a presence check with that short negation window, not a reading of the
 // sentence. With no groups the rule is off. It lowercases, collapses

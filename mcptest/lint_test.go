@@ -536,6 +536,18 @@ func TestLintOptions(t *testing.T) {
 			nil,
 		},
 		{
+			"default warning takes a word after a negated clause and a comma",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. Not reversible, permanent." }),
+			nil,
+			nil,
+		},
+		{
+			"default warning takes a word after a no and a comma",
+			mutated(func(c *clean) { c.del.Description = "Deletes a VLAN by its ID. There is no undo, destructive." }),
+			nil,
+			nil,
+		},
+		{
 			"default warning takes a word after an em dash",
 			mutated(func(c *clean) { c.del.Description = "Deletes VLAN 42\u2014destructive and permanent." }),
 			nil,
