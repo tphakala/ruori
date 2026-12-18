@@ -375,6 +375,8 @@ func cutPoints(body []byte, limit int) []int {
 
 func isHighSurrogate(r rune) bool { return r >= 0xD800 && r < 0xDC00 }
 
+func isLowSurrogate(r rune) bool { return r >= 0xDC00 && r < 0xE000 }
+
 // unitLen returns the length of the rune or escape sequence at the start of b.
 func unitLen(b []byte) int {
 	if b[0] != '\\' {
@@ -384,11 +386,19 @@ func unitLen(b []byte) int {
 	if len(b) < escapeLen || b[1] != 'u' {
 		return min(shortEscapeLen, len(b))
 	}
-	if hi, err := strconv.ParseUint(string(b[2:escapeLen]), 16, 16); err == nil && isHighSurrogate(rune(hi)) &&
-		len(b) >= pairLen && b[escapeLen] == '\\' && b[escapeLen+1] == 'u' {
+	if len(b) >= pairLen && b[escapeLen] == '\\' && b[escapeLen+1] == 'u' &&
+		isHighSurrogate(escapeValue(b)) && isLowSurrogate(escapeValue(b[escapeLen:])) {
 		return pairLen
 	}
 	return escapeLen
+}
+
+// escapeValue returns the rune a \uXXXX escape at the start of b names. The
+// body is valid JSON, so the digits are hexadecimal; ParseUint returns 0 for
+// anything else, which is no surrogate.
+func escapeValue(b []byte) rune {
+	v, _ := strconv.ParseUint(string(b[2:escapeLen]), 16, 16)
+	return rune(v)
 }
 
 func (f *Fence) mustInit() {

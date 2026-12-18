@@ -493,6 +493,54 @@ func TestEveryEscapedRuneIsEscaped(t *testing.T) {
 	}
 }
 
+// TestTruncationSurrogateEscapes cuts a raw message whose body holds surrogate
+// escapes the fence did not write: a high surrogate followed by an escape that
+// is not a low surrogate is two units, a real pair is one. The limit is swept
+// over more than one unit's worth of marker growth so a cut that lands inside
+// a unit cannot be luck.
+func TestTruncationSurrogateEscapes(t *testing.T) {
+	tests := []struct {
+		name  string
+		raw   string
+		whole *regexp.Regexp
+		unit  int
+	}{
+		{
+			"lone high surrogate then a BMP escape",
+			`"` + strings.Repeat(`\ud800\u0041`, 400) + `"`,
+			regexp.MustCompile(`^(\\ud800\\u0041)*(\\ud800)?$`),
+			6,
+		},
+		{
+			"real pair in uppercase hex",
+			`"` + strings.Repeat(`\uD83D\uDE00`, 300) + `"`,
+			regexp.MustCompile(`^(\\uD83D\\uDE00)*$`),
+			12,
+		},
+	}
+	full := fence.MustNew("svc", "").WithMaxBytes(0)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fullOut, err := full.JSON(json.RawMessage(tt.raw))
+			if err != nil {
+				t.Fatalf("JSON error: %v", err)
+			}
+			fullBody := checkFenceLimit(t, fullOut, 0)
+			for limit := 1024; limit <= 1040; limit++ {
+				out, err := fence.MustNew("svc", "").WithMaxBytes(limit).JSON(json.RawMessage(tt.raw))
+				if err != nil {
+					t.Fatalf("limit %d: JSON error: %v", limit, err)
+				}
+				got := decodeTruncated(t, checkFenceLimit(t, out, limit))
+				if !tt.whole.MatchString(got.Prefix[1:]) {
+					t.Fatalf("limit %d: prefix %q does not end on a whole unit", limit, got.Prefix)
+				}
+				assertLongest(t, fullBody, got, tt.unit, limit)
+			}
+		})
+	}
+}
+
 func TestTruncationBoundary(t *testing.T) {
 	const limit = 1024
 	f := fence.MustNew("svc", "").WithMaxBytes(limit)
