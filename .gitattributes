@@ -6,9 +6,3 @@
 
 # Keep generated files out of diffs and language statistics.
 go.sum linguist-generated=true
-
-# Keep the lint workspace out of the module zip and source archives: go archives
-# the module with git archive (cmd/go/internal/modfetch/codehost/git.go:928,
-# Go 1.27.5), which honors export-ignore. Consumers do not need
-# it, and its ./rules entry would point at a directory the zip leaves out.
-/go.work export-ignore
