@@ -23,7 +23,7 @@ type CallInfo struct {
 // A tool added to a server directly under an exposed name runs the hooks too,
 // with the class of the registered tool. Hooks run in the order [Registrar.Use]
 // added them, the first outermost, once per call however many times Install ran
-// on the server. They are shared by every server the registrar installs on, so
+// on the server (see the last paragraph for the one exception). They are shared by every server the registrar installs on, so
 // they must be safe for concurrent use.
 //
 // next runs the remaining hooks and then the tool; a hook may skip it to answer

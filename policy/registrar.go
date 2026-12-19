@@ -340,7 +340,8 @@ func (r *Registrar) Finish() error {
 // once for one server: the tools are replaced, and the stack of the latest
 // Install of this registrar handles each call while the stack of an earlier
 // Install of it passes the call through, so a call is sealed, fenced and hooked
-// once. For a server built per request, pass [Registrar.SchemaCache] in
+// once, unless a hook passes next a context without its values (see
+// [CallHook]). For a server built per request, pass [Registrar.SchemaCache] in
 // [mcp.ServerOptions] so the server finds the schemas the registrar derived,
 // except a schema given as a map, such as the one an any-input tool gets, which
 // each server resolves itself. Install does not hold the registrar's lock

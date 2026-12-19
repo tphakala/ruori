@@ -203,7 +203,7 @@ One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool
 7. On a server `Install` was called for, `tools/list` shows only the names `Exposed()` returns and `tools/call` for any other name gets the SDK's unknown-tool error, whatever put the tool on the server, and a call hook cannot pass a call on to such a name.
 8. On a server `Install` was called for, every error the server returns, including an error a call hook returns, is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`.
 9. `ClassOf`, `Tools` and `SchemaCache` answer the same under every policy, because registration does not depend on it. `Tools` returns the checked copy of each tool, in new values on every call.
-10. On a server `Install` was called for, every `tools/call` for an exposed name runs each hook exactly once, in `Use` order, however many times `Install` ran on that server and whatever the order of `Use` and `AddTool`, and the hook sees the same outcome as on a server installed once; no call for another name reaches a hook.
+10. On a server `Install` was called for, every `tools/call` for an exposed name runs each hook exactly once, in `Use` order, however many times `Install` ran on that server and whatever the order of `Use` and `AddTool` (unless a hook passes `next` a context without its values, see Limits), and the hook sees the same outcome as on a server installed once; no call for another name reaches a hook.
 
 ## Mapping a server onto the policy
 
