@@ -13,7 +13,7 @@ The project is pre-release. Packages and release targets are listed below; the f
 |---|---|---|
 | `policy` | Tool classes, annotation presets, and a registrar that exposes only the tools a policy allows | v0.1.0 |
 | `fence` | One untrusted-data fence for tool and resource output | v0.1.0 |
-| `mcptest` | In-memory client session helper and tool-quality checks | v0.1.0 |
+| `mcptest` | In-memory client session helper, tool-quality checks and a golden file of the tool surface | v0.1.0 |
 | `serve` | stdio, streamable HTTP and unix socket runners | v0.2.0 |
 | `envconfig` | Environment values, `_FILE` secrets, bools, durations and lists | v0.2.0 |
 | `redact` | Secret and address redaction for logs | v0.3.0 |
@@ -58,7 +58,7 @@ r.Install(s)
 
 At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `Install` also seals the server: a tool added to it some other way under a name the policy does not expose is neither listed nor callable. And it fences the errors the server returns: a handler error, an argument error from the SDK and an error from a resource read reach the client inside the fence. A `fence.Refuse` error and a fence marshal error are the server's own words and stay unfenced. So does a bare `*jsonrpc.Error`, such as the SDK's unknown-tool error, so a handler must not return one built from upstream text. `AccessRead` is the recommended default for a new server, so an unset environment exposes no write or delete tool. `ExampleNewRegistrar` in the `policy` package is the runnable version; keep the two in sync.
 
-One test lints the tools the server lists and checks that they are exactly the exposed ones. A second lints every registered tool, hidden ones included:
+One test lints the tools the server lists and checks that they are exactly the exposed ones. A second lints every registered tool, hidden ones included, and compares them with a golden file:
 
 ```go
 func TestToolQuality(t *testing.T) {
@@ -75,8 +75,11 @@ func TestRegisteredToolQuality(t *testing.T) {
 	for _, f := range mcptest.Lint(tools) {
 		t.Error(f)
 	}
+	mcptest.AssertGolden(t, tools, "testdata/tools.golden.json")
 }
 ```
+
+The golden file lists each tool's name, title, description, annotations and schemas, sorted by name, so a change a client would see shows in the diff of a pull request. Run the test with `MCPTEST_UPDATE_GOLDEN=1` to write or rewrite the file, and review its diff like code.
 
 ## Requirements
 

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `mcptest`: `AssertGolden` compares a tool list (from `ListTools` or `policy.Registrar.Tools`) with a golden JSON file: tools sorted by name with name, title, description, annotations (unset hints as `null`) and input and output schemas. `MCPTEST_UPDATE_GOLDEN=1` or `GoldenUpdate(true)` rewrites the file; `GoldenOmitDescription` leaves tool descriptions out. A mismatch reports the differing lines and how to update.
+
 ## [0.1.1] - 2026-12-18
 
 ### Fixed
