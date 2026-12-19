@@ -574,3 +574,56 @@ func TestInstallTwiceHooksOnceWithTheSameView(t *testing.T) {
 		t.Errorf("the hook saw %q, want one call with the handler's own text %q", got, want)
 	}
 }
+
+// Two registrars installed on one server each keep their own seal and hooks:
+// the mark that makes the stack of an earlier Install pass a call through is
+// per registrar.
+func TestInstallTwoRegistrarsOnOneServer(t *testing.T) {
+	t.Parallel()
+	var tr trace
+	label := func(l string) policy.CallHook {
+		return func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+			tr.add(l)
+			return next(ctx, req)
+		}
+	}
+	registrar := func(l string, c calls) *policy.Registrar {
+		return finishedRead(t, func(r *policy.Registrar) {
+			r.Use(label(l))
+			addRead(r, "shared", c.handlerFor("shared"))
+			addRead(r, "only_"+l, c.handlerFor("only_"+l))
+		})
+	}
+	ca, cb := calls{}, calls{}
+	s := newServer()
+	registrar("a", ca).Install(s)
+	registrar("b", cb).Install(s)
+	cs := mcptest.Connect(t, s)
+
+	if got, want := listedNames(t, s), []string{"shared"}; !slices.Equal(got, want) {
+		t.Errorf("tools/list = %v, want only what both registrars expose: %v", got, want)
+	}
+	if err := callError(t, cs, "shared"); err != nil {
+		t.Fatalf("CallTool(shared) = %v, want nil", err)
+	}
+	got := tr.get()
+	slices.Sort(got)
+	if want := []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("hooks ran %v, want each registrar's hook once: %v", got, want)
+	}
+	// The later Install replaced the tool, so its handler runs.
+	if ca.count("shared") != 0 || cb.count("shared") != 1 {
+		t.Errorf("shared handlers ran a=%d b=%d, want a=0 b=1", ca.count("shared"), cb.count("shared"))
+	}
+
+	// only_b is exposed by the later registrar and installed on the server,
+	// so only the earlier registrar's seal can refuse it.
+	for _, name := range []string{"only_a", "only_b"} {
+		if err := callError(t, cs, name); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+			t.Errorf("CallTool(%s) = %v, want an unknown tool error", name, err)
+		}
+	}
+	if ca.count("only_a") != 0 || cb.count("only_b") != 0 {
+		t.Errorf("a handler ran for a tool the other registrar hides: only_a %d, only_b %d", ca.count("only_a"), cb.count("only_b"))
+	}
+}
