@@ -143,10 +143,11 @@ func AssertGolden(tb testing.TB, tools []*mcp.Tool, path string, opts ...GoldenO
 }
 
 // hint says how to switch the test to update mode, in the terms the test
-// uses: the environment variable, or the option it passes.
+// uses: the environment variable, or the option it passes, which may hold a
+// flag or a constant.
 func (c *goldenConfig) hint() string {
 	if c.update != nil {
-		return "rerun it with the update switch the test passes to mcptest.GoldenUpdate"
+		return "rerun it with the update switch the test passes to mcptest.GoldenUpdate, or pass GoldenUpdate(true) for one run"
 	}
 	return "run the test with " + updateGoldenEnv + "=1"
 }

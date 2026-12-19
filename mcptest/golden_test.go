@@ -156,7 +156,7 @@ func TestAssertGoldenReportsMismatch(t *testing.T) {
 		t.Fatalf("Errorf called %d times, want 1: %q", len(rec.errs), rec.errs)
 	}
 	msg := rec.errs[0]
-	for _, want := range []string{path, `tool "list_zones"`, "mcptest.GoldenUpdate"} {
+	for _, want := range []string{path, `tool "list_zones"`, "mcptest.GoldenUpdate, or pass GoldenUpdate(true) for one run"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("report lacks %q:\n%s", want, msg)
 		}
@@ -180,6 +180,9 @@ func TestAssertGoldenMissingFile(t *testing.T) {
 
 	if len(rec.errs) != 1 || !strings.Contains(rec.errs[0], path) || !strings.Contains(rec.errs[0], "does not exist") {
 		t.Fatalf("Errorf calls = %q, want one naming the path and %q", rec.errs, "does not exist")
+	}
+	if !strings.Contains(rec.errs[0], "pass GoldenUpdate(true) for one run") {
+		t.Fatalf("Errorf = %q, want it to say how to write the file with the option", rec.errs[0])
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Stat after a failed compare = %v, want the file to stay absent", err)
