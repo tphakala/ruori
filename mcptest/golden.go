@@ -227,7 +227,8 @@ func jsonValue(v any) (any, error) {
 // share at the start and the end are trimmed, and what is left is printed as
 // "- " lines from want and "+ " lines from got with a few lines of context.
 // It is exact for one localized change and still points at the first change
-// otherwise.
+// otherwise. A header line gives the line number of the first difference and
+// the tool it is in, as toolHeader says.
 func lineDiff(want, got string) string {
 	w, g := strings.Split(want, "\n"), strings.Split(got, "\n")
 	p := 0
@@ -239,7 +240,7 @@ func lineDiff(want, got string) string {
 		s++
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "@@ line %d%s @@\n", p+1, toolAt(w[:p]))
+	fmt.Fprintf(&b, "@@ line %d%s @@\n", p+1, toolHeader(w, g, p))
 	writeLines(&b, "  ", w[max(0, p-diffContext):p])
 	writeLines(&b, "- ", w[p:len(w)-s])
 	writeLines(&b, "+ ", g[p:len(g)-s])
@@ -258,14 +259,29 @@ func writeLines(b *strings.Builder, prefix string, lines []string) {
 	}
 }
 
-// toolAt names the tool a line range ends in: the last line that starts with
-// exactly four spaces and "name": is a tool's name, because properties named
-// name sit deeper.
+// toolHeader names the tool that holds the first differing line, p, on each
+// side: one name when they agree, both when a tool was inserted or renamed.
+func toolHeader(w, g []string, p int) string {
+	file, tools := toolAt(w[:min(p+1, len(w))]), toolAt(g[:min(p+1, len(g))])
+	switch {
+	case file == "" && tools == "":
+		return ""
+	case file == tools || tools == "":
+		return ", tool " + file
+	case file == "":
+		return ", tool " + tools
+	}
+	return fmt.Sprintf(", tool %s in the file, %s in the tools", file, tools)
+}
+
+// toolAt returns the quoted name of the tool a line range ends in: the last
+// line that starts with exactly four spaces and "name": is a tool's name,
+// because properties named name sit deeper. It is empty when there is none.
 func toolAt(lines []string) string {
 	const key = "    \"name\": "
 	for _, l := range slices.Backward(lines) {
 		if name, ok := strings.CutPrefix(l, key); ok {
-			return ", tool " + strings.TrimSuffix(name, ",")
+			return strings.TrimSuffix(name, ",")
 		}
 	}
 	return ""

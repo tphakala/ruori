@@ -38,6 +38,30 @@ func goldenTool(name string) *mcp.Tool {
 	}
 }
 
+// pingGolden is the golden file of one tool, ping, with a minimal schema.
+const pingGolden = `[
+  {
+    "name": "ping",
+    "title": "",
+    "description": "Pings.",
+    "annotations": null,
+    "inputSchema": {
+      "type": "object"
+    },
+    "outputSchema": null
+  }
+]
+`
+
+// toolsNamed returns goldenTool for each name.
+func toolsNamed(names ...string) []*mcp.Tool {
+	out := make([]*mcp.Tool, 0, len(names))
+	for _, n := range names {
+		out = append(out, goldenTool(n))
+	}
+	return out
+}
+
 // surfaceTools returns a list that is neither sorted nor reverse sorted by
 // name and exercises every part of the golden form.
 func surfaceTools() []*mcp.Tool {
@@ -241,22 +265,56 @@ func TestAssertGoldenOmitDescription(t *testing.T) {
 	}
 }
 
+func TestAssertGoldenNamesTheToolAtTheDifference(t *testing.T) {
+	ping := &mcp.Tool{Name: "ping", Description: "Pings.", InputSchema: map[string]any{"type": "object"}}
+	tests := []struct {
+		name     string
+		file     []string // tool names written to the file; ignored when fileText is set
+		fileText string
+		tools    []*mcp.Tool
+		want     string
+	}{
+		{"inserted in the middle", []string{"a", "c"}, "", toolsNamed("a", "b", "c"), `, tool "c" in the file, "b" in the tools @@`},
+		{"first tool removed", []string{"a", "b"}, "", toolsNamed("b"), `, tool "a" in the file, "b" in the tools @@`},
+		{"renamed", []string{"a"}, "", toolsNamed("x"), `, tool "a" in the file, "x" in the tools @@`},
+		{"added at the end", []string{"a"}, "", toolsNamed("a", "b"), `, tool "a" @@`},
+		{"file lacks the final newline", nil, strings.TrimSuffix(pingGolden, "\n"), []*mcp.Tool{ping}, `, tool "ping" @@`},
+		{"empty file", nil, "\n", []*mcp.Tool{ping}, `@@ line 1 @@`},
+		{"file cut before the first name", nil, "[\n  {\n", []*mcp.Tool{ping}, `@@ line 3, tool "ping" @@`},
+		{"file ends with a blank line", nil, pingGolden + "\n", []*mcp.Tool{ping}, `, tool "ping" @@`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tools.golden.json")
+			if tt.fileText != "" {
+				if err := os.WriteFile(path, []byte(tt.fileText), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mcptest.AssertGolden(t, toolsNamed(tt.file...), path, mcptest.GoldenUpdate(true))
+			}
+			rec := &recorder{TB: t}
+			mcptest.AssertGolden(rec, tt.tools, path, mcptest.GoldenUpdate(false))
+			if len(rec.errs) != 1 {
+				t.Fatalf("Errorf called %d times, want 1: %q", len(rec.errs), rec.errs)
+			}
+			var header string
+			for line := range strings.SplitSeq(rec.errs[0], "\n") {
+				if strings.HasPrefix(line, "@@ ") {
+					header = line
+					break
+				}
+			}
+			if !strings.HasSuffix(header, tt.want) {
+				t.Fatalf("diff header = %q, want it to end with %q", header, tt.want)
+			}
+		})
+	}
+}
+
 func TestAssertGoldenReadsCRLFAsLF(t *testing.T) {
-	const golden = `[
-  {
-    "name": "ping",
-    "title": "",
-    "description": "Pings.",
-    "annotations": null,
-    "inputSchema": {
-      "type": "object"
-    },
-    "outputSchema": null
-  }
-]
-`
 	path := filepath.Join(t.TempDir(), "tools.golden.json")
-	if err := os.WriteFile(path, []byte(strings.ReplaceAll(golden, "\n", "\r\n")), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.ReplaceAll(pingGolden, "\n", "\r\n")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tool := &mcp.Tool{Name: "ping", Description: "Pings.", InputSchema: map[string]any{"type": "object"}}
