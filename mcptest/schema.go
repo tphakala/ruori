@@ -3,6 +3,10 @@ package mcptest
 import (
 	"encoding/json"
 	"fmt"
+	"iter"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -37,66 +41,233 @@ func readSchema(schema any) (doc schemaDoc, present bool, err error) {
 	}
 }
 
-// undescribed returns the path of every property without a description that
-// depth requires, in no particular order.
-func undescribed(root map[string]any, depth DescriptionDepth) []string {
-	var paths []string
-	switch depth {
-	case DescriptionsOff:
-	case DescriptionsTopLevel:
-		props, _ := root["properties"].(map[string]any)
-		for name, prop := range props {
-			if !hasDescription(prop) {
-				paths = append(paths, name)
+// shape says how a keyword holds its subschemas.
+type shape uint8
+
+const (
+	// one is a single subschema.
+	one shape = iota
+	// list is an array of subschemas.
+	list
+	// named is an object whose values are subschemas.
+	named
+	// oneOrList is a single subschema or, in draft-07 items, an array.
+	oneOrList
+)
+
+type keyword struct {
+	name  string
+	shape shape
+}
+
+// The walk enters the keywords below and no others. A schema under not, if or
+// propertyNames only says what a value must not be, tests a condition or
+// constrains key strings, so nothing a model fills in comes from it. $ref,
+// $dynamicRef and $recursiveRef are not followed: each definition is walked
+// once where it is defined. const, enum, default and examples hold instance
+// data, never schemas.
+
+// inPlaceKeywords hold subschemas that apply to the same value as the node.
+var inPlaceKeywords = []keyword{
+	{name: "allOf", shape: list},
+	{name: "anyOf", shape: list},
+	{name: "oneOf", shape: list},
+	{name: "then", shape: one},
+	{name: "else", shape: one},
+	{name: "dependentSchemas", shape: named},
+	{name: "dependencies", shape: named},
+}
+
+// childKeywords hold subschemas for the elements or members of a value, or
+// definitions.
+var childKeywords = []keyword{
+	{name: "items", shape: oneOrList},
+	{name: "prefixItems", shape: list},
+	{name: "additionalItems", shape: one},
+	{name: "contains", shape: one},
+	{name: "unevaluatedItems", shape: one},
+	{name: "patternProperties", shape: named},
+	{name: "additionalProperties", shape: one},
+	{name: "unevaluatedProperties", shape: one},
+	{name: "contentSchema", shape: one},
+	{name: "$defs", shape: named},
+	{name: "definitions", shape: named},
+}
+
+// pointerEscaper escapes a JSON Pointer segment (RFC 6901).
+var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
+
+// subschemas calls fn with each object subschema that v holds in the given
+// shape and its pointer below ptr. Booleans and other non-objects are skipped,
+// so a string array under dependencies is never entered. It returns false as
+// soon as fn does.
+func subschemas(v any, ptr string, s shape, fn func(map[string]any, string) bool) bool {
+	switch s {
+	case one:
+		if m, ok := v.(map[string]any); ok {
+			return fn(m, ptr)
+		}
+	case list:
+		items, _ := v.([]any)
+		for i, item := range items {
+			if m, ok := item.(map[string]any); ok && !fn(m, ptr+"/"+strconv.Itoa(i)) {
+				return false
 			}
 		}
-	case DescriptionsAll:
-		walk(root, "", &paths)
+	case named:
+		entries, _ := v.(map[string]any)
+		for _, key := range slices.Sorted(maps.Keys(entries)) {
+			if m, ok := entries[key].(map[string]any); ok && !fn(m, ptr+"/"+pointerEscaper.Replace(key)) {
+				return false
+			}
+		}
+	case oneOrList:
+		if _, ok := v.([]any); ok {
+			return subschemas(v, ptr, list, fn)
+		}
+		return subschemas(v, ptr, one, fn)
 	}
-	return paths
+	return true
 }
 
-// walk visits a schema node: its properties (each must have a description),
-// then items (a schema or an array of schemas), prefixItems and
-// additionalProperties (when it is an object), recursing into all of them.
-func walk(node map[string]any, path string, paths *[]string) {
-	props, _ := node["properties"].(map[string]any)
-	for name, prop := range props {
-		p := join(path, name)
-		if !hasDescription(prop) {
-			*paths = append(*paths, p)
-		}
-		if child, ok := prop.(map[string]any); ok {
-			walk(child, p, paths)
-		}
-	}
-	switch items := node["items"].(type) {
-	case map[string]any:
-		walk(items, join(path, "items"), paths)
-	case []any:
-		walkAll(items, path, "items", paths)
-	}
-	if prefix, ok := node["prefixItems"].([]any); ok {
-		walkAll(prefix, path, "prefixItems", paths)
-	}
-	if extra, ok := node["additionalProperties"].(map[string]any); ok {
-		walk(extra, join(path, "additionalProperties"), paths)
-	}
+// member is one schema of an in-place group.
+type member struct {
+	node map[string]any
+	ptr  string
 }
 
-func walkAll(schemas []any, path, key string, paths *[]string) {
-	for i, s := range schemas {
-		if child, ok := s.(map[string]any); ok {
-			walk(child, join(path, fmt.Sprintf("%s[%d]", key, i)), paths)
-		}
+// collectGroup appends n and every subschema reachable from it through
+// in-place keywords, in pre-order.
+func collectGroup(n map[string]any, ptr string, out *[]member) {
+	*out = append(*out, member{node: n, ptr: ptr})
+	for _, kw := range inPlaceKeywords {
+		subschemas(n[kw.name], ptr+"/"+kw.name, kw.shape, func(m map[string]any, p string) bool {
+			collectGroup(m, p, out)
+			return true
+		})
 	}
 }
 
-func join(path, name string) string {
-	if path == "" {
-		return name
+// schemaProperty is one value of a properties object.
+type schemaProperty struct {
+	ptr    string
+	schema any
+	// covered is true when a member of the property's in-place group describes
+	// a property of the same name.
+	covered bool
+}
+
+// walker visits the properties of an in-place group, and with all set the
+// groups below it.
+type walker struct {
+	all   bool
+	yield func(schemaProperty) bool
+}
+
+// group yields the properties of the in-place group rooted at n, then, with
+// all set, walks the groups below its members. It returns false as soon as
+// yield does.
+func (w walker) group(n map[string]any, ptr string) bool {
+	var members []member
+	collectGroup(n, ptr, &members)
+	if !w.yieldProperties(members) {
+		return false
 	}
-	return path + "." + name
+	if !w.all {
+		return true
+	}
+	for _, m := range members {
+		if !subschemas(m.node["properties"], m.ptr+"/properties", named, w.group) {
+			return false
+		}
+		for _, kw := range childKeywords {
+			if !subschemas(m.node[kw.name], m.ptr+"/"+kw.name, kw.shape, w.group) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// yieldProperties yields the properties of every member, each member's sorted
+// by name.
+func (w walker) yieldProperties(members []member) bool {
+	described := map[string]bool{}
+	for _, m := range members {
+		props, _ := m.node["properties"].(map[string]any)
+		for name, prop := range props {
+			if hasDescription(prop) {
+				described[name] = true
+			}
+		}
+	}
+	for _, m := range members {
+		props, _ := m.node["properties"].(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(props)) {
+			p := schemaProperty{
+				ptr:     m.ptr + "/properties/" + pointerEscaper.Replace(name),
+				schema:  props[name],
+				covered: described[name],
+			}
+			if !w.yield(p) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// walkProperties yields every property location at depth, each with whether a
+// member of its in-place group describes it.
+func walkProperties(root map[string]any, depth DescriptionDepth) iter.Seq[schemaProperty] {
+	return func(yield func(schemaProperty) bool) {
+		switch depth {
+		case DescriptionsOff:
+		case DescriptionsTopLevel:
+			walker{all: false, yield: yield}.group(root, "")
+		case DescriptionsAll:
+			walker{all: true, yield: yield}.group(root, "")
+		}
+	}
+}
+
+// SchemaProperties yields every property location the description rules visit
+// in a tool's schema at depth, as the property's JSON Pointer (RFC 6901) from
+// the schema root and its schema. A property is a value of a "properties"
+// object; "~" in a name is written "~0" and "/" is written "~1". The depth
+// means what it does for [InputDescriptions] and [OutputDescriptions], and
+// docs/design/mcptest.md lists the keywords the walk enters. $ref is not
+// followed. The sequence does not say which properties need a description.
+//
+// The order is fixed: for each group of schemas that apply to the same value,
+// the properties of its members, then the groups below them.
+//
+// schema is the type of the InputSchema and OutputSchema fields of an
+// mcp.Tool, so a Check rule passes them directly. A nil schema
+// and JSON null give an empty sequence and a nil error. A schema that cannot
+// be marshaled or is not a JSON object gives an empty sequence and the error.
+// The yielded values are the walk's own copy of the schema; do not modify
+// them. SchemaProperties panics on an unknown depth.
+func SchemaProperties(schema any, depth DescriptionDepth) (iter.Seq2[string, any], error) {
+	checkDepth("SchemaProperties", depth)
+	doc, present, err := readSchema(schema)
+	if err != nil || !present {
+		return func(func(string, any) bool) {}, err
+	}
+	return func(yield func(string, any) bool) {
+		for p := range walkProperties(doc.value, depth) {
+			if !yield(p.ptr, p.schema) {
+				return
+			}
+		}
+	}, nil
+}
+
+// isFalseSchema reports whether v is the boolean schema false, which forbids a
+// property.
+func isFalseSchema(v any) bool {
+	b, ok := v.(bool)
+	return ok && !b
 }
 
 func hasDescription(schema any) bool {

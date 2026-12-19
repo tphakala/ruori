@@ -237,13 +237,13 @@ func TestLintRules(t *testing.T) {
 			"undocumented top-level input property",
 			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"space": str("")}) }),
 			[]string{"list_vlans/input-schema"},
-			"space",
+			"\"/properties/space\"",
 		},
 		{
-			"input property given as a boolean schema has no description",
+			"input property given as the true schema has no description",
 			mutated(func(c *clean) { c.read.InputSchema = obj(map[string]any{"flag": true}) }),
 			[]string{"list_vlans/input-schema"},
-			"flag",
+			"\"/properties/flag\"",
 		},
 		{
 			"input schema that cannot be marshaled",
@@ -265,7 +265,7 @@ func TestLintRules(t *testing.T) {
 				c.read.InputSchema = obj(map[string]any{"filter": described(obj(map[string]any{"name": str("")}))})
 			}),
 			[]string{"list_vlans/input-schema"},
-			"filter.name",
+			"\"/properties/filter/properties/name\"",
 		},
 		{
 			"undocumented property under items",
@@ -275,7 +275,7 @@ func TestLintRules(t *testing.T) {
 				})
 			}),
 			[]string{"list_vlans/input-schema"},
-			"filter.items.name",
+			"\"/properties/filter/items/properties/name\"",
 		},
 		{
 			"undocumented property under an items array",
@@ -285,7 +285,7 @@ func TestLintRules(t *testing.T) {
 				})
 			}),
 			[]string{"list_vlans/input-schema"},
-			"filter.items[0].name",
+			"\"/properties/filter/items/0/properties/name\"",
 		},
 		{
 			"undocumented property under prefixItems",
@@ -298,7 +298,7 @@ func TestLintRules(t *testing.T) {
 				})
 			}),
 			[]string{"list_vlans/input-schema"},
-			"pair.prefixItems[0].name",
+			"\"/properties/pair/prefixItems/0/properties/name\"",
 		},
 		{
 			"undocumented property under additionalProperties",
@@ -311,7 +311,7 @@ func TestLintRules(t *testing.T) {
 				})
 			}),
 			[]string{"list_vlans/input-schema"},
-			"labels.additionalProperties.label",
+			"\"/properties/labels/additionalProperties/properties/label\"",
 		},
 		{
 			"root-level items schema",
@@ -319,7 +319,7 @@ func TestLintRules(t *testing.T) {
 				c.read.InputSchema = map[string]any{"type": "array", "items": obj(map[string]any{"name": str("")})}
 			}),
 			[]string{"list_vlans/input-schema"},
-			"items.name",
+			"\"/items/properties/name\"",
 		},
 		{
 			"root-level additionalProperties schema",
@@ -330,13 +330,13 @@ func TestLintRules(t *testing.T) {
 				}
 			}),
 			[]string{"list_vlans/input-schema"},
-			"additionalProperties.label",
+			"\"/additionalProperties/properties/label\"",
 		},
 		{
 			"undocumented top-level output property",
 			mutated(func(c *clean) { c.read.OutputSchema = obj(map[string]any{"count": str("")}) }),
 			[]string{"list_vlans/output-schema"},
-			"count",
+			"\"/properties/count\"",
 		},
 		{
 			"undocumented nested output property at the default depth",
@@ -344,6 +344,73 @@ func TestLintRules(t *testing.T) {
 				c.read.OutputSchema = obj(map[string]any{"item": described(obj(map[string]any{"x": str("")}))})
 			}),
 			nil, "",
+		},
+		{
+			"a property given as the false schema needs no description",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{"space": str("Space to list VLANs from."), "legacy": false})
+			}),
+			nil, "",
+		},
+		{
+			"a branch that only constrains a described property needs no description",
+			mutated(func(c *clean) {
+				c.read.InputSchema = map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"count": str("Item count.")},
+					"then":       map[string]any{"properties": map[string]any{"count": map[string]any{"minimum": 2}}},
+					"allOf": []any{
+						obj(map[string]any{"z": str("Zone to list.")}),
+						obj(map[string]any{"z": map[string]any{"minimum": 1}}),
+					},
+				}
+			}),
+			nil, "",
+		},
+		{
+			"a property that only a branch declares needs its own description",
+			mutated(func(c *clean) {
+				c.read.InputSchema = map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"count": str("Item count.")},
+					"oneOf":      []any{obj(map[string]any{"extra": str("")})},
+				}
+			}),
+			[]string{"list_vlans/input-schema"},
+			"\"/oneOf/0/properties/extra\"",
+		},
+		{
+			"a described name does not cover a nested property of the same name",
+			mutated(func(c *clean) {
+				c.read.InputSchema = obj(map[string]any{
+					"name":   str("Name of the VLAN."),
+					"filter": described(obj(map[string]any{"name": str("")})),
+				})
+			}),
+			[]string{"list_vlans/input-schema"},
+			"\"/properties/filter/properties/name\"",
+		},
+		{
+			"a property that only references a definition needs its own description",
+			mutated(func(c *clean) {
+				c.read.InputSchema = map[string]any{
+					"type":       "object",
+					"properties": map[string]any{"home": map[string]any{"$ref": "#/$defs/Address"}},
+					"$defs": map[string]any{"Address": described(obj(map[string]any{
+						"street": str("Street name."),
+					}))},
+				}
+			}),
+			[]string{"list_vlans/input-schema"},
+			"\"/properties/home\"",
+		},
+		{
+			"undocumented property under a root union in the output schema at the default depth",
+			mutated(func(c *clean) {
+				c.read.OutputSchema = map[string]any{"anyOf": []any{obj(map[string]any{"count": str("")})}}
+			}),
+			[]string{"list_vlans/output-schema"},
+			"\"/anyOf/0/properties/count\"",
 		},
 		{
 			"enum= in an input property description",

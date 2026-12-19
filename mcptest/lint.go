@@ -326,8 +326,10 @@ func checkSchema(c *collector, rule, kind string, schema any, depth DescriptionD
 		}
 		return
 	}
-	for _, path := range undescribed(node.value, depth) {
-		c.add(rule, "property %q has no description", path)
+	for p := range walkProperties(node.value, depth) {
+		if !p.covered && !isFalseSchema(p.schema) {
+			c.add(rule, "property %q has no description", p.ptr)
+		}
 	}
 	if strings.Contains(node.json, "enum=") {
 		c.add(RuleEnumLeak, "the %s schema contains \"enum=\"; a description lists the enum values by hand", kind)

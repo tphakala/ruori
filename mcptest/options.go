@@ -53,16 +53,22 @@ const (
 	SchemaForbidden
 )
 
-// DescriptionDepth says which schema properties need a description.
+// DescriptionDepth says which schema properties need a description. A property
+// counts as described when a schema applied in place to the same value describes
+// a property of that name; see docs/design/mcptest.md.
 type DescriptionDepth uint8
 
 // Description depths for [InputDescriptions] and [OutputDescriptions].
 const (
 	// DescriptionsOff checks no property.
 	DescriptionsOff DescriptionDepth = iota
-	// DescriptionsTopLevel checks the root object's properties only.
+	// DescriptionsTopLevel checks the properties of the root value: the root's
+	// own and those of subschemas that apply to the root value itself through
+	// allOf, anyOf, oneOf, then, else, dependentSchemas and dependencies,
+	// nested to any depth. It does not follow $ref.
 	DescriptionsTopLevel
-	// DescriptionsAll checks every property at every depth.
+	// DescriptionsAll checks every property the schema walk reaches; see
+	// [SchemaProperties] and docs/design/mcptest.md.
 	DescriptionsAll
 )
 
@@ -282,7 +288,8 @@ func ExpectNames(names ...string) Option {
 }
 
 // Check adds a per-tool rule. A non-nil error from fn becomes a finding under
-// rule for that tool. It panics on an empty rule or a nil fn.
+// rule for that tool. [SchemaProperties] walks a schema's properties for a rule
+// over them. It panics on an empty rule or a nil fn.
 func Check(rule string, fn func(*mcp.Tool) error) Option {
 	if rule == "" || fn == nil {
 		panic("mcptest: Check needs a rule name and a function")
