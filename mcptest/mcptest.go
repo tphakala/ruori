@@ -5,9 +5,10 @@
 // testing.TB, and [Connect] and [ListTools] give a test the client side of a
 // server. [ExpectNames] checks the listed names against a set the test holds,
 // such as the tools a policy exposes. [AssertGolden] compares a tool list with
-// a golden file, so a change to the tool surface shows in a diff. The rules,
-// their defaults and the options that change them are in
-// docs/design/mcptest.md.
+// a golden file, so a change to the tool surface shows in a diff.
+// [SchemaProperties] walks the properties of a schema the way the description
+// rules do, for a custom [Check] rule. The rules, their defaults and the
+// options that change them are in docs/design/mcptest.md.
 package mcptest
 
 import (

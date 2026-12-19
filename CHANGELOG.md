@@ -13,10 +13,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `policy`: annotation presets `AnnotateIdempotentCreate` (additive and idempotent, for example a file written to a configured directory) and `AnnotateNonIdempotentUpdate` (destructive and not idempotent, for example a workflow transition).
 - `fence`: `RefuseWith`, an error the middleware renders as the server's reason followed by the upstream detail, fenced (two text items on tools/call, one message on other methods). A detail that cannot be marshaled leaves the reason alone.
 - `fence`: `Fit` and `FitString` (with `CutMarker` and `ErrOverBudget`) fit a list or a long string to a byte budget measured on the whole fenced text. They use binary search and never return a truncation marker.
+- `mcptest`: `SchemaProperties` yields every property location the description rules visit, with its JSON Pointer, so a `Check` rule can walk a schema the way `Lint` does.
 
 ### Changed
 
 - `policy`: `Install` on a server it already installed on no longer seals and fences each call a second time: the stack of the earlier `Install` of the same registrar passes the call through.
+- `mcptest`: the input-schema and output-schema description rules also walk `allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas`, `dependencies`, `additionalItems`, `contains`, `unevaluatedItems`, `patternProperties`, `unevaluatedProperties`, `contentSchema`, `$defs` and `definitions`. `not`, `if` and `propertyNames` are skipped, and `$ref` is not followed, so each definition is checked once where it is defined. A property counts as described when a schema applied in place to the same value describes a property of that name, so a `then` or `allOf` branch that only constrains a described property needs no description of its own.
+- `mcptest`: `DescriptionsTopLevel` also checks properties in root `allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas` and `dependencies` subschemas, so an output schema whose root is a union is checked at the default depth.
+- `mcptest`: schema findings name the property by JSON Pointer (`/properties/filter/items/properties/name`) instead of a dotted path (`filter.items.name`).
+- `mcptest`: a property whose schema is `false` (a forbidden property) no longer needs a description.
 
 ## [0.1.1] - 2026-12-18
 

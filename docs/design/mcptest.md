@@ -11,6 +11,7 @@ An MCP client chooses tools from their names, titles, descriptions and annotatio
 - `Lint(tools, opts...)` returns every finding for a tool list. It does not need a server, so a test can lint a literal list.
 - `AssertTools(tb, s, opts...)` lists the tools and reports each finding with `tb.Errorf`, so one run shows every defect.
 - `AssertGolden(tb, tools, path, opts...)` compares a tool list with a golden JSON file (see Golden file below).
+- `SchemaProperties(schema, depth)` yields every property location the description rules visit, with its JSON Pointer, for a `Check` house rule (see Schema walk).
 
 ## Findings
 
@@ -29,13 +30,13 @@ Normalization for title and description comparisons: lowercase, replace `_`, `-`
 | `hints` | `OpenWorldHint` must be set. A tool with `ReadOnlyHint` false must set `DestructiveHint`. A read tool with `DestructiveHint` true is a finding. |
 | `destructive-name` | A tool with annotations whose `DestructiveHint` is unset or false must not have a name that, lowercased with `-` and `.` read as `_`, starts with a destructive prefix. The defaults are `delete_`, `remove_`, `purge_`, `drop_`, `reset_`, `destroy_`, `erase_`, `wipe_`, `truncate_` and `revoke_`. A read-only tool named `delete_x` is a finding too, because its name contradicts its hints. Nil annotations are skipped (the `annotations` rule reports them). |
 | `destructive-warning` | A non-read tool with `DestructiveHint` true must name the danger in its description: the lowercased description, with whitespace collapsed, must contain at least one word from every group, starting a word (at the start, or after a rune that is not a letter, a digit, a hyphen (`-`, U+2010, U+2011, U+FE63, U+FF0D) or a format character such as the soft hyphen), so `non-destructive` does not count as `destructive` and `permanently` counts as `permanent`. En and em dashes separate words. A match preceded by `not`, `no`, `never`, `non` or a word ending in `n't` within the two words before it does not count, and the window stops at a word ending in `.`, `,`, `;`, `:`, `!` or `?`. The default is one group: `destructive`, `cannot be undone`, `irreversible`, `permanent`. |
-| `input-schema` | The schema must exist, and every property must have a non-empty `description`, at every depth. |
-| `output-schema` | When a schema is present, the properties at the top level must have descriptions. Presence follows `OutputSchema`. |
+| `input-schema` | The schema must exist, and every property the schema walk reaches must be described (see Schema walk). |
+| `output-schema` | When a schema is present, the properties of the root value must be described (see Schema walk). Presence follows `OutputSchema`. |
 | `enum-leak` | The marshaled input or output schema must not contain `enum=`, which is how a description that lists the enum values by hand leaks into a schema. |
 | `sibling-mention` | Off by default. |
 | `expected-tools` | Only with `ExpectTools`. |
 
-The output default is the top level because servers that wrap generated types have nested output properties they do not write descriptions for. The input default is every depth because input fields are what a model has to fill in.
+The output default is the top level because servers that wrap generated types have nested output properties they do not write descriptions for. The input default is `DescriptionsAll` because input fields are what a model has to fill in.
 
 ## Options
 
@@ -47,11 +48,11 @@ The output default is the top level because servers that wrap generated types ha
 | `TitleIn(r)` | Servers that keep the title in `Tool.Title` (`TitleTool`) or in `Annotations.Title` (`TitleAnnotations`). The default accepts either. |
 | `ReadDestructiveHint(r)` | How a read tool sets `DestructiveHint`: any value but true (`HintAny`, the default), left unset (`HintUnset`) or explicitly false (`HintFalse`). The sibling servers differ here (see `docs/plan.md`). |
 | `OutputSchema(r)` | Whether a tool must (`SchemaRequired`), may (`SchemaOptional`, the default) or must not (`SchemaForbidden`) have an output schema. `SchemaForbidden` fits a server whose tools are all fenced (see `docs/design/fence.md`). |
-| `InputDescriptions(d)`, `OutputDescriptions(d)` | How deep property descriptions are required: `DescriptionsOff`, `DescriptionsTopLevel` (the root object's properties only) or `DescriptionsAll`. Defaults: input all, output top level. |
+| `InputDescriptions(d)`, `OutputDescriptions(d)` | How deep property descriptions are required: `DescriptionsOff`, `DescriptionsTopLevel` (the properties of the root value, see Schema walk) or `DescriptionsAll`. Defaults: input all, output top level. |
 | `RequireSiblingMention()` | solidserver-mcp's rule that each description names a sibling tool to use instead. |
 | `ExpectTools(want)` | An exact tool set: one finding per missing name, per unexpected name and per hint that differs from the expected annotations. A nil value for a name means presence only. |
 | `ExpectNames(names...)` | An exact tool set by name, for example the names a registrar exposes: `ExpectTools` with a nil value for every name. `ExpectNames` and `ExpectTools` replace each other, and the last one wins. |
-| `Check(rule, fn)` | A per-tool house rule (a suffix marker, a ban on dashes in descriptions, a property every tool must have). A non-nil error is a finding under the given rule name. |
+| `Check(rule, fn)` | A per-tool house rule (a suffix marker, a ban on dashes in descriptions, a property every tool must have). A non-nil error is a finding under the given rule name. `SchemaProperties` walks a schema's properties for such a rule. |
 | `CheckSet(rule, fn)` | A set-level house rule, such as a minimum tool count. A non-nil error is a finding with an empty `Tool`. |
 
 Option constructors panic on an out-of-range enum value, a negative length, an empty warning group or word, an empty name prefix, an empty rule name and a nil function. They are programmer errors in a test file.
@@ -62,7 +63,19 @@ The default warning group will probably fail a server whose delete tools describ
 
 ## Schema walk
 
-`Lint` marshals each schema and unmarshals it into `map[string]any`, so the walk sees the same shape whether the tool came from a server (`map[string]any` on the client side) or from a literal with `*jsonschema.Schema` values. It visits every node, the root included. At each node it reads `properties` (each value is a property that needs a description when the depth requires it), `items` (a schema or an array of schemas), `prefixItems` and `additionalProperties` (when it is an object), and recurses into all of them. `$ref`, `$defs`, `allOf`, `anyOf` and `oneOf` are not followed. Messages name the path, for example `filter.items.name` or `additionalProperties.label`.
+`Lint` marshals each schema and unmarshals it into `map[string]any`, so the walk sees the same shape whether the tool came from a server (`map[string]any` on the client side) or from a literal with `*jsonschema.Schema` values. A property is a value of a `properties` object. A union branch, an `additionalProperties` schema or a definition is not itself a property and needs no description.
+
+The walk enters these keywords and no others. In place, applying to the same value as the node: `allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas` and `dependencies` (its schema values; a string array is skipped). As children: `items` (a schema or an array of schemas), `prefixItems`, `additionalItems`, `contains`, `unevaluatedItems`, `patternProperties`, `additionalProperties`, `unevaluatedProperties`, `contentSchema`, `$defs`, `definitions` and every property value. These shape values a model fills in. A boolean subschema has nothing to enter. The walk does not enter `not` (what a value must not be), `if` (a condition; `then` and `else` hold the shapes) or `propertyNames` (constraints on key strings), and it never reads `const`, `enum`, `default` or `examples` as a schema.
+
+A node and the subschemas reachable from it through in-place keywords form a group: they all describe one value. A property is described when it, or a property of the same name in another member of its group, has a non-empty `description`. So `"then": {"properties": {"count": {"minimum": 2}}}` needs no description when the root describes `count`, and a `oneOf` branch that restates the discriminator inherits the root's description. Groups do not cross a child keyword: a root `name` does not describe `filter.name`. The `false` schema forbids a property, so it never needs a description. The `true` schema cannot carry one; `{"description": "..."}` accepts the same values.
+
+`$ref` is not followed. Each definition under `$defs` or `definitions` is walked once where it is defined, so a definition used from several places gives one finding per undescribed property, a recursive definition cannot loop, and an unused definition is checked too. A property that is only `{"$ref": ...}` needs its own `description`, which draft 2020-12 allows next to `$ref`; it says what that use means, which a definition's description cannot.
+
+`DescriptionsAll` checks every property the walk reaches. `DescriptionsTopLevel` checks the root's group: the root's `properties` and those of subschemas that apply to the root value in place, so a root union is checked. It does not enter children or `$defs`.
+
+Messages name the property by its JSON Pointer (RFC 6901) from the schema root, for example `/properties/filter/items/properties/name` or `/$defs/Address/properties/street`. A `~` in a key is written `~0` and a `/` is written `~1`, so the pointer is unambiguous for any property name, definition name or `patternProperties` pattern. `SchemaProperties(schema, depth)` yields the same property locations with their pointers in a fixed order: for each group, its members' properties (members in walk order, properties sorted by name), then the groups below it. It does not say which ones need a description.
+
+Schemas go-sdk generates from Go types inline shared types, so their properties sit only under `properties`, `items` and `additionalProperties` (jsonschema-go v0.4.3, the version go-sdk v1.8.0 and v1.9.1 require). The other keywords come from hand-written schemas and from tools other servers list.
 
 ## Sibling mentions
 
@@ -114,6 +127,8 @@ The form is a JSON array sorted by name. Each element has these keys in this ord
 - `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
 - Tool names are not checked: go-sdk v1.8.0 only logs an invalid name at registration (`mcp/server.go:316-318`), and a name's style is a house rule (`Check`).
 - Schemas are checked for descriptions and the `enum=` leak, not for validity.
+- `$ref` is not followed (see Schema walk). A property that only references a definition needs its own description, and at `DescriptionsTopLevel` a root whose properties come only through `$ref`, such as a `oneOf` of `$ref` branches, checks nothing; `DescriptionsAll` checks the definitions.
+- A group member that reuses a property name with a different meaning inherits the other member's description.
 - A golden of `ListTools` output sees only the tools the server lists, so a policy that hides tools hides them from the file too; pin `policy.Registrar.Tools` to cover them.
 - `_meta` and icons are not in the golden file.
 - Numbers in schemas are float64 after normalization, so an integer beyond 2^53 loses precision and `1.0` reads as `1`.
