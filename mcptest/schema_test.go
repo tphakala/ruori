@@ -160,6 +160,36 @@ func TestSchemaProperties(t *testing.T) {
 			nil,
 		},
 		{
+			"map keys in sorted order",
+			json.RawMessage(`{
+				"properties": {"d": {"properties": {"y": {}}}, "c": {}, "b": {}, "a": {"properties": {"y": {}}}},
+				"dependentSchemas": {
+					"d": {"properties": {"p": {}}}, "c": {"properties": {"p": {}}},
+					"b": {"properties": {"p": {}}}, "a": {"properties": {"p": {}}}
+				},
+				"patternProperties": {
+					"^d": {"properties": {"p": {}}}, "^c": {"properties": {"p": {}}},
+					"^b": {"properties": {"p": {}}}, "^a": {"properties": {"p": {}}}
+				},
+				"$defs": {
+					"D": {"properties": {"p": {}}}, "C": {"properties": {"p": {}}},
+					"B": {"properties": {"p": {}}}, "A": {"properties": {"p": {}}}
+				}
+			}`),
+			mcptest.DescriptionsAll,
+			[]string{
+				"/properties/a", "/properties/b", "/properties/c", "/properties/d",
+				"/dependentSchemas/a/properties/p", "/dependentSchemas/b/properties/p",
+				"/dependentSchemas/c/properties/p", "/dependentSchemas/d/properties/p",
+				"/properties/a/properties/y", "/properties/d/properties/y",
+				"/patternProperties/^a/properties/p", "/patternProperties/^b/properties/p",
+				"/patternProperties/^c/properties/p", "/patternProperties/^d/properties/p",
+				"/$defs/A/properties/p", "/$defs/B/properties/p",
+				"/$defs/C/properties/p", "/$defs/D/properties/p",
+			},
+			nil,
+		},
+		{
 			"DescriptionsTopLevel",
 			json.RawMessage(`{
 				"properties": {"p": {"properties": {"inner": {}}}},
