@@ -261,7 +261,7 @@ func writeLines(b *strings.Builder, prefix string, lines []string) {
 }
 
 // toolHeader names the tool that holds the first differing line, p, on each
-// side: one name when they agree, both when a tool was inserted or renamed.
+// side: one name when they agree, both when a tool was inserted, removed or renamed.
 func toolHeader(w, g []string, p int) string {
 	file, tools := toolAt(w[:min(p+1, len(w))]), toolAt(g[:min(p+1, len(g))])
 	switch {
