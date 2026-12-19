@@ -34,14 +34,16 @@ const notCreated = "policy: Registrar not created by NewRegistrar"
 // before the server exists, and one registrar serves a server built per
 // request.
 //
-// The sequence is [NewRegistrar], [AddTool] for every tool,
-// [Registrar.Finish], then [Registrar.Install] for each server. Install seals
-// each server: only the exposed tools are listed or callable on it, so a tool
-// added to it some other way (with [mcp.AddTool] or [mcp.Server.AddTool]) under
-// a name the policy does not expose is neither. Install also makes each server fence the errors it returns, with
-// the fence given to [NewRegistrar]. A server that Install never saw has
-// neither. A zero Registrar is not usable. All methods are safe for concurrent
-// use.
+// The sequence is [NewRegistrar], [AddTool] for every tool and
+// [Registrar.Use] for each call hook, [Registrar.Finish], then
+// [Registrar.Install] for each server. Install seals each server: only the
+// exposed tools are listed or callable on it, so a tool added to it some other
+// way (with [mcp.AddTool] or [mcp.Server.AddTool]) under a name the policy does
+// not expose is neither. Install also makes each server fence the errors it
+// returns, with the fence given to [NewRegistrar], and runs the call hooks
+// around every call to an exposed tool. A server that Install never saw has
+// none of these. A zero Registrar is not usable. All methods are safe for
+// concurrent use.
 type Registrar struct {
 	reg     *registry
 	toolset string // empty for the root registrar, whose tools are core tools
@@ -69,10 +71,14 @@ type registry struct {
 	finished   bool
 	finishErr  error
 
-	// exposedSet holds the exposed names. Finish builds it once, when it
-	// succeeds, and nothing changes it afterwards, so a seal reads it without
-	// the lock.
-	exposedSet map[string]bool
+	// hooks holds the call hooks [Registrar.Use] added, in order. Use cannot
+	// add after Finish, so nothing changes the slice then.
+	hooks []CallHook
+
+	// exposedSet holds the exposed names and their classes. Finish builds it
+	// once, when it succeeds, and nothing changes it afterwards, so the seal
+	// and the call hooks read it without the lock.
+	exposedSet map[string]Class
 }
 
 // toolEntry is what the registry keeps per registered name.
@@ -86,9 +92,10 @@ type toolEntry struct {
 // and copies p, so changing p afterwards changes nothing.
 //
 // [Registrar.Install] adds [fence.Fence.Middleware] of f to every server, so
-// the text of an error a tool handler returns, or the SDK returns for a tool
-// call, reaches the client inside the fence, and so does the text of an error
-// from any other request on that server, such as a resource read. The text of a
+// the text of an error a tool handler or a call hook returns, or the SDK
+// returns for a tool call, reaches the client inside the fence, and so does the
+// text of an error from any other request on that server, such as a resource
+// read. The text of a
 // [fence.RefusalError], a [fence.MarshalError] or a bare protocol error is the
 // server's own and stays unfenced, so a handler does not build a protocol error
 // from upstream text; it answers with [fence.Refuse] to say something in the
@@ -258,12 +265,12 @@ func copyTool(t *mcp.Tool) mcp.Tool {
 }
 
 // Finish validates the policy's Allow, Deny and Toolsets against everything
-// that was registered, and freezes the registrar: [AddTool] and
-// [Registrar.Toolset] panic afterwards. The error joins every Allow or Deny
-// name that no tool has ([ErrUnknownTool]) and every toolset that no
-// [Registrar.Toolset] call declared ([ErrUnknownToolset]), so one run shows
-// every typo. Later calls return the same result. A policy that exposes no
-// tool is not an error.
+// that was registered, and freezes the registrar: [AddTool],
+// [Registrar.Toolset] and [Registrar.Use] panic afterwards. The error joins
+// every Allow or Deny name that no tool has ([ErrUnknownTool]) and every toolset
+// that no [Registrar.Toolset] call declared ([ErrUnknownToolset]), so one run
+// shows every typo. Later calls return the same result. A policy that exposes
+// no tool is not an error.
 func (r *Registrar) Finish() error {
 	reg := r.registry()
 	reg.mu.Lock()
@@ -290,27 +297,30 @@ func (r *Registrar) Finish() error {
 	reg.finished = true
 	reg.finishErr = errors.Join(errs...)
 	if reg.finishErr == nil {
-		reg.exposedSet = map[string]bool{}
+		reg.exposedSet = map[string]Class{}
 		for name, e := range reg.tools {
 			if e.exposed {
-				reg.exposedSet[name] = true
+				reg.exposedSet[name] = e.class
 			}
 		}
 	}
 	return reg.finishErr
 }
 
-// Install seals s, makes it fence its errors, and adds every exposed tool to
-// it. It panics, before it touches s, when s is nil and unless
-// [Registrar.Finish] has returned nil, so no tool reaches a server before the
-// policy is validated, and a failed or missing Finish leaves nothing on a
-// server.
+// Install seals s, makes it fence its errors, runs the call hooks around every
+// call to an exposed tool, and adds every exposed tool to it. It panics, before
+// it touches s, when s is nil and unless [Registrar.Finish] has returned nil, so
+// no tool reaches a server before the policy is validated, and a failed or
+// missing Finish leaves nothing on a server.
 //
-// Install adds two receiving middleware in one call: the seal, then the fence
+// Install adds one receiving middleware that is the seal, then the fence
 // middleware of [NewRegistrar] (see [fence.Fence.Middleware] for what it
-// fences), so the seal is the outer one and answers a hidden name before the
-// fence sees the call. The seal's refusal is a bare protocol error, which the
-// fence leaves as it is, so the order does not change what a client sees. The
+// fences), then, when [Registrar.Use] added hooks, the hooks (see [CallHook]).
+// The seal is the outer one and answers a hidden name before the fence sees the
+// call, and the hooks run inside the fence, so what a hook returns is fenced
+// like what a handler returns. The seal's refusal is a bare protocol error,
+// which the fence leaves as it is, so the order does not change what a client
+// sees. The
 // fence covers every request method: the error of a resource read or a prompt
 // on s is fenced too, and so is the error of a tool added to s under an exposed
 // name, which the seal lets through (see below).
@@ -327,9 +337,11 @@ func (r *Registrar) Finish() error {
 // sees the same set.
 //
 // Install can be called for any number of servers, concurrently, and more than
-// once for one server: the tools are replaced, and the seal and the fence
-// middleware are idempotent. For
-// a server built per request, pass [Registrar.SchemaCache] in
+// once for one server: the tools are replaced, and the stack of the latest
+// Install of this registrar handles each call while the stack of an earlier
+// Install of it passes the call through, so a call is sealed, fenced and hooked
+// once, unless a hook passes next a context without its values (see
+// [CallHook]). For a server built per request, pass [Registrar.SchemaCache] in
 // [mcp.ServerOptions] so the server finds the schemas the registrar derived,
 // except a schema given as a map, such as the one an any-input tool gets, which
 // each server resolves itself. Install does not hold the registrar's lock
@@ -337,7 +349,7 @@ func (r *Registrar) Finish() error {
 // may call Finish, Install and the queries without deadlocking.
 func (r *Registrar) Install(s *mcp.Server) {
 	f := r.finishedState(s)
-	s.AddReceivingMiddleware(seal(f.exposed), f.fence)
+	s.AddReceivingMiddleware(f.stack)
 	for _, install := range f.installers {
 		install(s)
 	}
@@ -347,8 +359,7 @@ func (r *Registrar) Install(s *mcp.Server) {
 // changes after Finish, so Install uses it without the lock.
 type frozen struct {
 	installers []func(*mcp.Server)
-	exposed    map[string]bool
-	fence      mcp.Middleware
+	stack      mcp.Middleware
 }
 
 // finishedState returns the frozen state once Finish has returned nil.
@@ -362,7 +373,40 @@ func (r *Registrar) finishedState(s *mcp.Server) frozen {
 	if !reg.finished || reg.finishErr != nil {
 		panic("policy: Install before a successful Finish")
 	}
-	return frozen{installers: reg.installers, exposed: reg.exposedSet, fence: reg.fenceMW}
+	return frozen{
+		installers: reg.installers,
+		stack:      stack(stackKey{reg}, reg.exposedSet, reg.fenceMW, reg.hooks),
+	}
+}
+
+// stackKey marks a call's context once a registrar's stack has taken it, so
+// the stack of an earlier Install of the same registrar on the same server
+// passes the call through.
+// The key holds the registry, so another registrar's stack on the same server
+// is not skipped.
+type stackKey struct{ reg *registry }
+
+// stack returns the one receiving middleware [Registrar.Install] adds: the
+// seal, then the fence middleware, then the call hooks when there are any, the
+// seal outermost. When the context already carries key, an outer copy of this
+// stack is handling the call, and the call goes straight to next.
+func stack(key stackKey, exposed map[string]Class, fenceMW mcp.Middleware, hooks []CallHook) mcp.Middleware {
+	layers := []mcp.Middleware{seal(exposed), fenceMW}
+	if len(hooks) > 0 {
+		layers = append(layers, callHooks(exposed, hooks))
+	}
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		h := next
+		for _, layer := range slices.Backward(layers) {
+			h = layer(h)
+		}
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if ctx.Value(key) != nil {
+				return next(ctx, method, req)
+			}
+			return h(context.WithValue(ctx, key, true), method, req)
+		}
+	}
 }
 
 // The method names the seal acts on, from go-sdk v1.8.0 mcp/protocol.go:2322
@@ -374,7 +418,7 @@ const (
 
 // seal returns middleware that hides every tool outside exposed. It reads
 // exposed without a lock and never changes it.
-func seal(exposed map[string]bool) mcp.Middleware {
+func seal(exposed map[string]Class) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			switch method {
@@ -397,12 +441,12 @@ func seal(exposed map[string]bool) mcp.Middleware {
 // checkCall returns the SDK's unknown-tool error (go-sdk v1.8.0
 // mcp/server.go:1007-1011) for a call to a name outside exposed. A request that
 // is not a call with params has no exposed name, so it is refused the same way.
-func checkCall(exposed map[string]bool, req mcp.Request) error {
+func checkCall(exposed map[string]Class, req mcp.Request) error {
 	name := ""
 	if call, ok := req.(*mcp.CallToolRequest); ok && call != nil && call.Params != nil {
 		name = call.Params.Name
 	}
-	if exposed[name] {
+	if _, ok := exposed[name]; ok {
 		return nil
 	}
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
@@ -411,7 +455,7 @@ func checkCall(exposed map[string]bool, req mcp.Request) error {
 // filterList returns a copy of a tools/list result that holds only the tools
 // in exposed. The SDK's result is not changed. A result of another type is an
 // error, so a listing is never passed through unfiltered.
-func filterList(exposed map[string]bool, res mcp.Result) (mcp.Result, error) {
+func filterList(exposed map[string]Class, res mcp.Result) (mcp.Result, error) {
 	list, ok := res.(*mcp.ListToolsResult)
 	if !ok || list == nil {
 		return nil, fmt.Errorf("policy: seal: unexpected %T result for %s", res, methodListTools)
@@ -419,7 +463,10 @@ func filterList(exposed map[string]bool, res mcp.Result) (mcp.Result, error) {
 	out := *list
 	out.Tools = make([]*mcp.Tool, 0, len(list.Tools))
 	for _, tool := range list.Tools {
-		if tool != nil && exposed[tool.Name] {
+		if tool == nil {
+			continue
+		}
+		if _, ok := exposed[tool.Name]; ok {
 			out.Tools = append(out.Tools, tool)
 		}
 	}

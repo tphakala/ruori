@@ -77,8 +77,8 @@ func TestInstallFencesToolErrors(t *testing.T) {
 	}
 }
 
-// Install twice on one server stacks two fence middleware; the second must
-// leave the first one's output alone.
+// Install twice on one server adds two stacks; the later one handles the call
+// and the earlier one passes it through, so the error text is fenced once.
 func TestInstallTwiceFencesOnce(t *testing.T) {
 	t.Parallel()
 	r := fencingRegistrar(t)

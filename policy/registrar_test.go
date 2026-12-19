@@ -395,6 +395,9 @@ func TestRegistrarPanics(t *testing.T) {
 		{"empty Toolset name", full, func(r *policy.Registrar) { r.Toolset("") }, "toolset name"},
 		{"upper case Toolset name", full, func(r *policy.Registrar) { r.Toolset("IPAM") }, "toolset name"},
 		{"Toolset name with a space", full, func(r *policy.Registrar) { r.Toolset("a b") }, "toolset name"},
+		{"Use after Finish", full, func(r *policy.Registrar) { finished(r).Use(passThrough) }, "after Finish"},
+		{"Use with a nil hook", full, func(r *policy.Registrar) { r.Use(nil) }, "nil hook"},
+		{"Use on a scoped registrar", full, func(r *policy.Registrar) { r.Toolset("a").Use(passThrough) }, "scoped"},
 		{"Install of a nil server", full, func(r *policy.Registrar) { finished(r).Install(nil) }, "nil server"},
 	}
 	for _, tc := range cases {
@@ -410,6 +413,7 @@ func TestRegistrarPanics(t *testing.T) {
 	ops := map[string]func(r *policy.Registrar){
 		"AddTool":     func(r *policy.Registrar) { add(r, policy.Read, readTool("a")) },
 		"Toolset":     func(r *policy.Registrar) { r.Toolset("a") },
+		"Use":         func(r *policy.Registrar) { r.Use(passThrough) },
 		"Finish":      func(r *policy.Registrar) { _ = r.Finish() },
 		"Install":     func(r *policy.Registrar) { r.Install(newServer()) },
 		"Exposed":     func(r *policy.Registrar) { _ = r.Exposed() },
@@ -600,6 +604,11 @@ func TestConcurrentAddToolAndFinish(t *testing.T) {
 				})
 			})
 		}
+		var useMsg string
+		wg.Go(func() {
+			<-start
+			useMsg = panicked(func() { r.Use(passThrough) })
+		})
 		wg.Go(func() {
 			<-start
 			finishErr = r.Finish()
@@ -617,6 +626,9 @@ func TestConcurrentAddToolAndFinish(t *testing.T) {
 			case msgs[i] != "" && slices.Contains(known, name):
 				t.Fatalf("AddTool(%q) panicked but the name is registered", name)
 			}
+		}
+		if useMsg != "" && !strings.Contains(useMsg, "after Finish") {
+			t.Fatalf("Use panicked with %q, want an after Finish panic", useMsg)
 		}
 		if lateOK := msgs[0] == ""; lateOK != (finishErr == nil) {
 			t.Fatalf("late registered = %v but Finish = %v", lateOK, finishErr)
@@ -667,6 +679,8 @@ func TestPresetsPassDefaultLint(t *testing.T) {
 		{"create_widget", policy.Write, policy.AnnotateCreate("Create a widget"), "Creates a widget in a workspace and returns its identifier."},
 		{"update_widget", policy.Write, policy.AnnotateUpdate("Update a widget"), "Replaces the settings of a widget; the previous settings are a permanent loss."},
 		{"delete_widget", policy.Delete, policy.AnnotateDelete("Delete a widget"), "Deletes a widget and all of its data; this is destructive and cannot be undone."},
+		{"move_widget", policy.Write, policy.AnnotateNonIdempotentUpdate("Move a widget"), "Moves a widget to the next workflow state. The move is permanent, and a repeated call moves it again."},
+		{"download_widget_file", policy.Write, policy.AnnotateIdempotentCreate("Download a widget file"), "Writes the file of a widget to the download directory the operator configured."},
 	}
 	for _, tc := range cases {
 		policy.AddTool(r, tc.class, &mcp.Tool{Name: tc.name, Description: tc.desc, Annotations: tc.ann}, calls{}.handlerFor(tc.name))

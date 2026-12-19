@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `mcptest`: `AssertGolden` compares a tool list (from `ListTools` or `policy.Registrar.Tools`) with a golden JSON file: tools sorted by name with name, title, description, annotations (unset hints as `null`) and input and output schemas. `MCPTEST_UPDATE_GOLDEN=1` or `GoldenUpdate(true)` rewrites the file; `GoldenOmitDescription` leaves tool descriptions out. A mismatch reports the differing lines and how to update.
+- `policy`: `Registrar.Use` adds a `CallHook` that runs around every call to an exposed tool, with the tool's name and class in `CallInfo`. `Install` runs it inside the seal and the fence, so hidden tools never reach a hook and an error a hook returns is fenced unless it is a refusal. Hooks run once per call, in the order added, unless a hook passes `next` a context without its values (see the `CallHook` doc).
+- `policy`: annotation presets `AnnotateIdempotentCreate` (additive and idempotent, for example a file written to a configured directory) and `AnnotateNonIdempotentUpdate` (destructive and not idempotent, for example a workflow transition).
+
+### Changed
+
+- `policy`: `Install` on a server it already installed on no longer seals and fences each call a second time: the stack of the earlier `Install` of the same registrar passes the call through.
 
 ## [0.1.1] - 2026-12-18
 
