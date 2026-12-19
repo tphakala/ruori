@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
+	"slices"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -90,4 +93,65 @@ func ExampleNewRegistrar() {
 	// policy: classes=read toolsets=all allow=all deny=none
 	// exposed: [list_hosts]
 	// hidden: [delete_host]
+}
+
+// ExampleRegistrar_Use has no output: it runs a server that needs a client and
+// a context, so it only has to compile.
+func ExampleRegistrar_Use() {
+	data := fence.MustNew("inventory", "")
+	r, err := policy.NewRegistrar(&policy.Policy{Classes: policy.AccessRead.Classes()}, data)
+	if err != nil {
+		panic(err)
+	}
+	expires := time.Now().Add(time.Hour) // when the API token stops working
+
+	// A hook runs around every call to an exposed tool. It sees the call after
+	// the policy's seal, and what it returns reaches the client through the
+	// fence, so an error with upstream text in it is fenced and a
+	// fence.Refuse error is the server's own words.
+	r.Use(func(ctx context.Context, req *mcp.CallToolRequest, info policy.CallInfo, next mcp.ToolHandler) (res *mcp.CallToolResult, err error) {
+		// Deferred calls run last in first out, so the log line is written after
+		// the recovery below has set the result.
+		start := time.Now()
+		defer func() {
+			slog.Info("tool call", "tool", info.Name, "class", info.Class, "took", time.Since(start), "failed", err != nil || res.IsError)
+		}()
+		// The handler runs on this goroutine, so a hook can turn its panic into
+		// a refusal. The panic value can hold upstream data, so it is not
+		// logged here.
+		defer func() {
+			if v := recover(); v != nil {
+				slog.Error("tool panicked", "tool", info.Name, "class", info.Class)
+				res, err = nil, fence.Refuse("internal error")
+			}
+		}()
+
+		if time.Now().After(expires) {
+			return nil, fence.Refuse("the API token has expired")
+		}
+		res, err = next(ctx, req)
+		if err != nil || res.IsError || time.Until(expires) > 10*time.Minute {
+			return res, err
+		}
+		// next can return the handler's own result: copy it before changing it.
+		out := *res
+		out.Content = append(slices.Clone(res.Content), &mcp.TextContent{Text: "The API token expires soon."})
+		return &out, nil
+	})
+
+	policy.AddTool(r, policy.Read, &mcp.Tool{
+		Name:        "list_hosts",
+		Description: "Lists the hosts in a space with their addresses.",
+		Annotations: policy.AnnotateRead("Hosts in a space"),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in hostsInput) (*mcp.CallToolResult, any, error) {
+		hosts, err := inventory{}.Hosts(ctx, in.Space)
+		if err != nil {
+			return nil, nil, fence.Refuse("inventory is unreachable")
+		}
+		return data.Result(map[string]any{"space": in.Space, "hosts": hosts})
+	})
+	if err := r.Finish(); err != nil {
+		panic(err)
+	}
+	r.Install(mcp.NewServer(&mcp.Implementation{Name: "inventory", Version: "v1"}, nil))
 }

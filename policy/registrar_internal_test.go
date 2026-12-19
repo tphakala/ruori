@@ -80,7 +80,7 @@ func TestSealFailsClosedOnUnexpectedTypes(t *testing.T) {
 			*ran = true
 			return &mcp.CallToolResult{}, nil
 		}
-		return seal(map[string]bool{"list_x": true})(next), ran
+		return seal(map[string]Class{"list_x": Read})(next), ran
 	}
 
 	for name, req := range map[string]mcp.Request{
@@ -107,4 +107,28 @@ func TestSealFailsClosedOnUnexpectedTypes(t *testing.T) {
 			t.Errorf("list = %v, %v, want an error", res, err)
 		}
 	})
+}
+
+// The hook layer must not hand a hook a result that is not a tool result, and
+// must not turn one into an empty success.
+func TestCallHooksFailClosedOnUnexpectedTypes(t *testing.T) {
+	t.Parallel()
+	exposed := map[string]Class{"list_x": Read}
+	var hookRan bool
+	hook := func(ctx context.Context, req *mcp.CallToolRequest, _ CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		hookRan = true
+		return next(ctx, req)
+	}
+	next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.ListToolsResult{}, nil
+	}
+	h := callHooks(exposed, []CallHook{hook})(next)
+	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "list_x"}}
+	res, err := h(t.Context(), methodCallTool, req)
+	if !hookRan {
+		t.Fatal("the hook did not run")
+	}
+	if err == nil || res != nil {
+		t.Errorf("call = %v, %v, want an error and no result", res, err)
+	}
 }

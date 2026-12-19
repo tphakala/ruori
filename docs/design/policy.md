@@ -10,7 +10,8 @@ A server that exposes tools to a model should expose only the tools its operator
 - a `Policy` (classes, toolsets, allow and deny lists) decides which tools are exposed;
 - the allowed tools are installed on a server, and the others never reach it, so `tools/list` does not show them and a call to one is an unknown-tool error;
 - `Install` seals the server, so a tool added to it some other way under a name the policy does not expose is neither listed nor callable;
-- `Install` also makes the server fence the errors it returns, except the server's own words (a `fence.Refuse` refusal, a fence marshal error, a bare protocol error), so upstream text in an error reaches the client as data.
+- `Install` also makes the server fence the errors it returns, except the server's own words (a `fence.Refuse` refusal, a fence marshal error, a bare protocol error), so upstream text in an error reaches the client as data;
+- `Use` adds a call hook that runs around every call to an exposed tool, inside the seal and the fence, with the tool's name and class.
 
 ## Flow: collect, validate, install
 
@@ -18,9 +19,10 @@ The `Registrar` holds no server. `mcp.ServerOptions` is fixed when the server is
 
 1. `NewRegistrar(p, f)` takes the policy by pointer, validates it and copies its slices, and takes the `*fence.Fence` the server's errors are fenced with. `Policy` is 96 bytes, above the 80 bytes the project's linter allows for a value parameter, so `Validate`, `String` and `NewRegistrar` take a `*Policy`, and a nil policy is an error. A nil or zero-value fence panics (see "Fencing handler errors").
 2. `AddTool` (once per tool) runs ruori's checks (the name must be a valid tool name), derives the tool's schemas through the SDK on a private shadow server that uses the registrar's schema cache and keeps the tool, decides whether the tool is exposed, and keeps a copy of the tool, its class and an installer for it when it is exposed.
-3. `Finish` checks every name in `Allow`, `Deny` and `Toolsets` against the full set that was offered, and returns every unknown name in one error.
-4. `Exposed`, `Hidden` and `IsExposed` report the decision, so the server can build its instructions and prompt list. `ClassOf` returns the class a tool was declared with, `Tools` lists every registered tool (hidden ones too) with its derived schemas, for a test, and `SchemaCache` returns the cache the schemas were derived with.
-5. `Install(s)` seals `s`, makes it fence its errors, and adds every exposed tool to it. It can be called any number of times, concurrently, for different servers, and more than once for one server.
+3. `Use` (any number of times, on the root registrar, before `Finish`) adds a call hook; see "Call hooks".
+4. `Finish` checks every name in `Allow`, `Deny` and `Toolsets` against the full set that was offered, and returns every unknown name in one error.
+5. `Exposed`, `Hidden` and `IsExposed` report the decision, so the server can build its instructions and prompt list. `ClassOf` returns the class a tool was declared with, `Tools` lists every registered tool (hidden ones too) with its derived schemas, for a test, and `SchemaCache` returns the cache the schemas were derived with.
+6. `Install(s)` seals `s`, makes it fence its errors, runs the hooks, and adds every exposed tool to it. It can be called any number of times, concurrently, for different servers, and more than once for one server, where a later `Install` passes each call to the first one's middleware.
 
 ```go
 p := &policy.Policy{Classes: access.Classes()}
@@ -51,13 +53,13 @@ With `Install` gated on `Finish`, hidden tools are on no server at all, and the 
 
 It is not a refuse-only mode. Hidden tools are still not installed, and the seal does not make them listed and refusing; that mode could be added later as a `Policy` field.
 
-The middleware is added after `Finish` has been checked and before any tool, so an `Install` that panics leaves the server untouched. The set of names is frozen when `Finish` succeeds and read without the lock. Installing twice on one server adds the middleware twice, which filters the same set twice.
+The middleware is added after `Finish` has been checked and before any tool, so an `Install` that panics leaves the server untouched. The set of names is frozen when `Finish` succeeds and read without the lock. Installing twice on one server stacks the middleware twice, and the outer copy marks the call so the inner copy passes it through (see "Call hooks").
 
 ## Fencing handler errors
 
 go-sdk sends the text of whatever error a handler returns, and an upstream error carries upstream text. `NewRegistrar` takes the `*fence.Fence` the server uses for its data, and `Install` adds that fence's middleware (`(*Fence).Middleware`, see `docs/design/fence.md`) to every server it installs on. The fence is a required argument, so every registrar installs one: a server that returns only local data passes a fence of its own name (`fence.MustNew`), and its errors reach the client fenced like any other. `NewRegistrar` calls `f.Middleware()` once, before it reads the policy, so a nil or zero-value fence panics there, as a programmer error, and the middleware is built once and shared by every server.
 
-`Install` adds both middleware in one call, `s.AddReceivingMiddleware(seal, fenceMW)`, so the seal is the outer one: a call to a hidden name is answered by the seal and does not reach the fence. The order cannot be seen by a client, because the seal's refusal is a bare protocol error and the fence leaves a bare protocol error as it is. Installing twice stacks two fence middleware; the second recognizes the first one's output and leaves it alone.
+`Install` adds one middleware that is the seal, then the fence middleware, then the hooks, so the seal is the outer one: a call to a hidden name is answered by the seal and does not reach the fence. The order cannot be seen by a client, because the seal's refusal is a bare protocol error and the fence leaves a bare protocol error as it is. Installing twice no longer stacks two fences: the second `Install` passes each call to the first one (see "Call hooks"). The fence's own idempotence (`fence/middleware.go:44`) stays true and still matters for a server that adds the fence middleware itself.
 
 What a client sees, for every request method on a server `Install` saw, including a resource added to it some other way:
 
@@ -66,6 +68,37 @@ What a client sees, for every request method on a server `Install` saw, includin
 - a bare `*jsonrpc.Error` passes unchanged, which is how go-sdk's own protocol errors (an unknown tool, a resource that does not exist) and the seal's refusal reach the client. A `*jsonrpc.Error` inside a wrapper is not trusted: go-sdk's client wraps an upstream server's protocol error that way, so its text is fenced. A handler must not return a bare `*jsonrpc.Error` built from upstream text.
 
 Successful resource contents and prompt messages are the handler's to fence, like a tool result. A handler classifies its errors: an error reply from the upstream API goes to the client as fenced text, and anything else (a transport failure, whose text can hold a URL with a key) is logged and answered with `fence.Refuse` and a message the handler wrote. Which errors are safe to return, and why, is in `docs/design/fence.md`.
+
+## Call hooks
+
+A call hook is `func(ctx, req, info CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error)`, the shape of a gRPC unary interceptor. `info` holds the tool's name and the class it was registered with. A hook can log or time a call, refuse it before the tool runs (a credential that has expired, for one), or add to the result. `Use` adds one on the root registrar before `Finish`; it panics on a nil hook, on a scoped registrar and after `Finish`, like `AddTool`.
+
+Why a per-call interceptor. The registrar holds typed handlers (`mcp.ToolHandlerFor`), and the SDK builds the raw `mcp.ToolHandler` inside `mcp.AddTool` (go-sdk v1.8.0 `mcp/server.go:365`), so a factory of the form `func(CallInfo, mcp.ToolHandler) mcp.ToolHandler` has no raw handler to wrap at registration time. A factory that runs once per exposed tool per `Install` would run hook code inside `AddReceivingMiddleware` under the server's mutex and once per tool for every per-request server; one that runs per call hides its setup cost. The interceptor has neither problem.
+
+Position. The hook layer sits inside the seal and inside the fence, in the same middleware as both, and handles only `tools/call` for an exposed name. Inside the seal, so a hidden name never reaches a hook. Inside the fence, so what a hook returns is fenced by the rules a handler's output is: a `fence.Refuse` error is the server's text, any other error and any error result that does not record a refusal is fenced. Outside the SDK's per-tool code, so a hook sees argument validation failures, output marshal and output schema failures and the final result after the SDK filled `structuredContent` and its JSON text copy. It also covers a tool added to the server directly under an exposed name, which the seal lets through; the hooks run for it with the registered class.
+
+Rejected positions: wrapping the typed handler in `AddTool` (it would not see argument validation failures, which the SDK rejects before the handler, and v1.8.0 marshals and validates the output of an error result where v1.9.1 skips it (v1.8.0 `mcp/server.go:444`, v1.9.1 `:469`), so the floor and the newest SDK would behave differently); outside the seal (hooks would see hidden names and errors only after fencing, so a hook's own error text would reach the client unfenced); between the seal and the fence (a hook's error would not be fenced).
+
+The guarded `next`. Every `next` handed to a hook, not only the innermost, checks the request first: a nil request or a name outside the exposed set gets the SDK's unknown-tool error, and a name other than `info.Name` gets an error. So a hook cannot reach a hidden tool, and cannot make a later hook or the tool see a call under another tool's `info`. A hook that calls `next` with a context that drops values is documented, not prevented.
+
+What `next` returns, checked against go-sdk v1.8.0 and v1.9.1 with identical results:
+
+- a typed handler's error arrives as an error result whose `GetError` returns it, with the text not yet fenced; a `fence.Refuse` error is the same, with a `*fence.RefusalError` as the recorded error;
+- a bare `*jsonrpc.Error` from a handler arrives as a nil result and that error;
+- an argument the SDK rejects arrives as an error result and the handler does not run;
+- a result is never nil when the error is nil: a raw handler's nil result, which v1.8.0 passes on and v1.9.1 replaces (v1.8.0 `mcp/server.go:1013-1025`, v1.9.1 `:1074-1078`), becomes an empty result, so what a hook gets is the same on both. A result of another type is an error.
+
+What a client sees of a hook's return follows the fence rules. A text item a hook adds to a successful result is left as written. A nil result with a nil error becomes an empty result, and a result with nil `Content` gets an empty list, so no `"content": null` is sent.
+
+Copying results. `next` can return the handler's own value, so a hook copies before it changes it, as the fence does. A shallow copy keeps the error the result recorded with `SetError`, and the fence decides an error result's text from that error: a copy of a refused result keeps only the refusal's text, so a text item a hook appends to an error result that records a `fence.Refuse` error is replaced by the refusal's text (the SDK records the error of a typed handler this way). To replace an error result's text, a hook builds a new result or returns an error. A hook that clears `IsError` on a handler's error result sends that result's text unfenced.
+
+Multi round-trip. A result with `InputRequests` set asks the client for input and a hook leaves it unchanged. When the client supports multi round-trip, the call that asks and the retry that answers are two calls to the hooks; otherwise the SDK answers inside the hooks, because its multi round-trip middleware is added in `mcp.NewServer` (v1.8.0 `mcp/server.go:273`), inside every middleware `Install` adds. A hook cannot return an `InputRequests` result and expect the SDK to handle it.
+
+Once per call. On an installed server every `tools/call` for an exposed name runs each hook exactly once, in the order `Use` added them (the first outermost), whatever the order of `Use` and `AddTool` calls and however many times `Install` ran on the server. The layer is keyed by name at call time, so a tool registered before or after a `Use` is covered alike. `Install` adds the seal, fence and hooks as one middleware that marks the call's context with a key per registry and passes a call straight to `next` when the key is already there. On a server installed twice the outer stack runs and the inner one is skipped, so a hook sees the same outcome as on a server installed once. The known limit: a hook that passes `next` a context without its values (`context.Background()`) loses the mark, and on a server installed twice the inner stack then runs again, with the hooks a second time. Seal and fence are idempotent, the hooks are not.
+
+Panic recovery. A hook can recover a handler's panic, because the handler runs on the hook's goroutine; `ExampleRegistrar_Use` shows a recovering hook and a test pins it. There is no ready-made recovering hook: it would have to decide what to log of a panic value that can carry upstream data and whether to log a stack, which belongs to the server until the planned `redact` package exists. What the client sees is what the hook returns; with `fence.Refuse("internal error")`, an error result with exactly that text. Without a recovering hook nothing on the path recovers.
+
+Rejected shapes, in one line each: a `NewRegistrar` option (the registrar collects before `Finish` and freezes, and `Use` follows that sequence); separate seal, fence and hook middleware with a mark in the hook layer only (the outer hook layer would see the inner fence's output, so the contract would depend on the `Install` count); remembering installed servers in the registry (needs a set, cleanup and a lock on the `Install` path where the context mark needs no state); a hook layer that is always added (it would route every existing server's calls through the adapter for nothing).
 
 ## Classes: open and sealed
 
@@ -99,16 +132,22 @@ A nil class, a class that is neither a `Base` nor made by `Custom`, an invalid b
 
 ## Presets
 
-`AnnotateRead`, `AnnotateCreate`, `AnnotateUpdate` and `AnnotateDelete` take the title and return a fresh `*mcp.ToolAnnotations` on every call, with `OpenWorldHint` true: every sibling server talks to an external system, and the doc tells a local tool to set it to `new(false)`.
+`AnnotateRead`, `AnnotateCreate`, `AnnotateIdempotentCreate`, `AnnotateUpdate`, `AnnotateNonIdempotentUpdate` and `AnnotateDelete` take the title and return a fresh `*mcp.ToolAnnotations` on every call, with `OpenWorldHint` true: every sibling server talks to an external system, and the doc tells a local tool to set it to `new(false)`.
 
 | Preset | ReadOnlyHint | DestructiveHint | IdempotentHint |
 |---|---|---|---|
 | `AnnotateRead` | true | nil | false |
 | `AnnotateCreate` | false | false | false |
+| `AnnotateIdempotentCreate` | false | false | true |
 | `AnnotateUpdate` | false | true | true |
+| `AnnotateNonIdempotentUpdate` | false | true | false |
 | `AnnotateDelete` | false | true | true |
 
-`AnnotateUpdate` also passes the `Delete` predicate, because the predicate looks at the hints only. The class the caller declares is what the policy uses.
+The MCP hint text (go-sdk v1.8.0 `mcp/protocol.go:1965-1978`) says `DestructiveHint` false means the tool performs only additive updates, and `IdempotentHint` true means calling the tool repeatedly with the same arguments has no additional effect. So an appending update (a comment, a list entry) is additive and not idempotent, which is `AnnotateCreate`. `AnnotateIdempotentCreate` is for a write that adds without removing or replacing anything and whose repeat with the same arguments leaves things as they were, such as a downloaded file written to a directory the operator configured; a tool that may replace a file with different content needs `AnnotateUpdate`. `AnnotateNonIdempotentUpdate` is for a state change whose repeat has a further effect or fails, such as a workflow transition, an increment or a move. `OpenWorldHint` describes what the tool talks to, not where it writes, so every preset keeps it true.
+
+`AnnotateUpdate` and `AnnotateNonIdempotentUpdate` also pass the `Delete` predicate, because the predicate looks at the hints only. The class the caller declares is what the policy uses. `Check` reads only `ReadOnlyHint` and `DestructiveHint`, so both new presets pass `Write` and a `Custom` class on the `Write` base.
+
+Two `mcptest` rules interact with the new presets. A tool with `AnnotateNonIdempotentUpdate` is destructive, so the default `destructive-warning` rule (`mcptest/lint.go:282-298`) requires a warning word in its description. A tool with `AnnotateIdempotentCreate` is not destructive, so `destructive-name` (`mcptest/lint.go:268-280`) fires if its name starts with a destructive prefix.
 
 ## Access levels
 
@@ -138,7 +177,8 @@ Panics, all programmer errors that fail at the registration call site:
 - a nil, invalid or foreign class (a type that embeds `Class`);
 - nil annotations, or annotations that do not fit the class;
 - a duplicate tool name, hidden or exposed (the SDK would silently replace the first tool, and a hidden first copy must not change what a later one exposes);
-- `AddTool` or `Toolset` after `Finish`;
+- `AddTool`, `Toolset` or `Use` after `Finish`;
+- `Use` with a nil hook, and `Use` on a scoped registrar;
 - `Toolset` on a scoped registrar, and an invalid toolset name;
 - `Install` with a nil server or before a successful `Finish`.
 
@@ -150,7 +190,7 @@ Errors, which an operator can cause and so are returned:
 
 ## Concurrency
 
-One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool` (including the SDK calls), `Toolset` and `Finish`, the read lock for the queries. `Tools` takes the read lock only to read the shadow server and lists without it. `Install` takes the read lock only to check that `Finish` succeeded and to read the installer list and the exposed set, which cannot change after `Finish`; it adds the middleware and the tools to the server without the lock, so code the server runs meanwhile, such as its logger, can call `Finish`, `Install` and the queries without deadlocking. Concurrent `Install` calls for per-request servers do not wait for each other. `AddTool` copies the tool (name, annotations and their pointer hints, `Meta`, `Icons`), so a caller who changes its tool afterwards changes nothing that was checked. Schemas are copied by reference: do not change a tool's schemas after `AddTool`. The `Meta` map is copied one level deep, so its values are shared.
+One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool` (including the SDK calls), `Toolset`, `Use` and `Finish`, the read lock for the queries. `Tools` takes the read lock only to read the shadow server and lists without it. `Install` takes the read lock only to check that `Finish` succeeded and to read the installer list, the hooks and the exposed set, which cannot change after `Finish`; it adds the middleware and the tools to the server without the lock, so code the server runs meanwhile, such as its logger, can call `Finish`, `Install` and the queries without deadlocking. Concurrent `Install` calls for per-request servers do not wait for each other. The hooks are shared by every server the registrar installs on and run concurrently for concurrent calls, so they must be safe for concurrent use. `AddTool` copies the tool (name, annotations and their pointer hints, `Meta`, `Icons`), so a caller who changes its tool afterwards changes nothing that was checked. Schemas are copied by reference: do not change a tool's schemas after `AddTool`. The `Meta` map is copied one level deep, so its values are shared.
 
 ## Invariants
 
@@ -160,9 +200,10 @@ One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool
 4. What is installed is what was checked. Changing the caller's `*mcp.Tool` or the `Policy` slices after the call changes neither `Install` nor `Exposed`.
 5. One registrar serves many servers, concurrently, each with the same exposed set.
 6. New classes never change what an existing `Access` level enables.
-7. On a server `Install` was called for, `tools/list` shows only the names `Exposed()` returns and `tools/call` for any other name gets the SDK's unknown-tool error, whatever put the tool on the server.
-8. On a server `Install` was called for, every error the server returns is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`.
+7. On a server `Install` was called for, `tools/list` shows only the names `Exposed()` returns and `tools/call` for any other name gets the SDK's unknown-tool error, whatever put the tool on the server, and a call hook cannot pass a call on to such a name.
+8. On a server `Install` was called for, every error the server returns, including an error a call hook returns, is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`.
 9. `ClassOf`, `Tools` and `SchemaCache` answer the same under every policy, because registration does not depend on it. `Tools` returns the checked copy of each tool, in new values on every call.
+10. On a server `Install` was called for, every `tools/call` for an exposed name runs each hook exactly once, in `Use` order, however many times `Install` ran on that server and whatever the order of `Use` and `AddTool`, and the hook sees the same outcome as on a server installed once; no call for another name reaches a hook.
 
 ## Mapping a server onto the policy
 
@@ -181,4 +222,6 @@ centreon-mcp-go: it defines `operate`, `apply` and `admin` with `policy.Custom` 
 - The seal covers the servers `Install` saw. A server built by a factory that skips `Install` is not sealed; a server's tests catch that with `mcptest.ExpectNames(r.Exposed()...)`, which fails when the listed tools differ from the exposed set. The seal checks names only: a tool added directly under an exposed name replaces the registered tool and passes it, so "what is installed is what was checked" does not hold for such a server.
 - The seal filters each page after the SDK has cut it (`mcp/server.go:979-985`). With a small `PageSize` a page can hold fewer tools than the page size, or none, together with a cursor, and the opaque cursor can carry the name of a tool the seal hid (it holds the last name of the page, `mcp/server.go:261,2179-2192`). A client that follows cursors, as `mcptest.ListTools` does, sees the exposed set. The names of directly added tools belong to the server itself, so the cursor leaks nothing the server did not choose to offer.
 - `Install` adds each tool to the server and the SDK resolves its schema again, unless the server was built with `ServerOptions{SchemaCache: r.SchemaCache()}`, which makes it find the schemas the registrar derived, except a schema given as a map, such as the `{"type":"object"}` schema of a tool whose input type is `any`, which each server resolves itself. A server built per request should pass it.
-- The go-sdk behaviors above are checked against v1.8.0 only.
+- A tool added to a server directly under an exposed name runs the hooks, with the class of the registered tool, the class the policy decided on.
+- A hook that calls `next` with a context that drops values loses the mark that makes a second `Install` pass the call through, so on a server installed twice the hooks run twice for that call.
+- The go-sdk behaviors above are checked against v1.8.0; what a call hook sees is checked against v1.8.0 and v1.9.1.

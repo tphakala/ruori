@@ -33,6 +33,14 @@ func TestCheck(t *testing.T) {
 		{"read with AnnotateDelete", policy.Read, policy.AnnotateDelete("t"), "ReadOnlyHint"},
 		{"write with AnnotateDelete", policy.Write, policy.AnnotateDelete("t"), ""},
 		{"delete with AnnotateDelete", policy.Delete, policy.AnnotateDelete("t"), ""},
+		{"read with AnnotateIdempotentCreate", policy.Read, policy.AnnotateIdempotentCreate("t"), "ReadOnlyHint"},
+		{"write with AnnotateIdempotentCreate", policy.Write, policy.AnnotateIdempotentCreate("t"), ""},
+		{"delete with AnnotateIdempotentCreate", policy.Delete, policy.AnnotateIdempotentCreate("t"), "DestructiveHint"},
+		{"custom write with AnnotateIdempotentCreate", operate, policy.AnnotateIdempotentCreate("t"), ""},
+		{"read with AnnotateNonIdempotentUpdate", policy.Read, policy.AnnotateNonIdempotentUpdate("t"), "ReadOnlyHint"},
+		{"write with AnnotateNonIdempotentUpdate", policy.Write, policy.AnnotateNonIdempotentUpdate("t"), ""},
+		{"delete with AnnotateNonIdempotentUpdate", policy.Delete, policy.AnnotateNonIdempotentUpdate("t"), ""},
+		{"custom write with AnnotateNonIdempotentUpdate", operate, policy.AnnotateNonIdempotentUpdate("t"), ""},
 		// Hand-written annotations.
 		{"read with explicit false DestructiveHint", policy.Read, &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false)}, ""},
 		{"read with DestructiveHint true", policy.Read, &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(true)}, "DestructiveHint"},
@@ -156,6 +164,8 @@ func TestPresets(t *testing.T) {
 		{"read", policy.AnnotateRead, true, nil, false},
 		{"create", policy.AnnotateCreate, false, new(false), false},
 		{"update", policy.AnnotateUpdate, false, new(true), true},
+		{"idempotent create", policy.AnnotateIdempotentCreate, false, new(false), true},
+		{"non-idempotent update", policy.AnnotateNonIdempotentUpdate, false, new(true), false},
 		{"delete", policy.AnnotateDelete, false, new(true), true},
 	}
 	for _, tc := range cases {
@@ -187,10 +197,12 @@ func TestPresets(t *testing.T) {
 func TestPresetsReturnFreshValues(t *testing.T) {
 	t.Parallel()
 	for name, build := range map[string]func(string) *mcp.ToolAnnotations{
-		"read":   policy.AnnotateRead,
-		"create": policy.AnnotateCreate,
-		"update": policy.AnnotateUpdate,
-		"delete": policy.AnnotateDelete,
+		"read":                  policy.AnnotateRead,
+		"create":                policy.AnnotateCreate,
+		"update":                policy.AnnotateUpdate,
+		"delete":                policy.AnnotateDelete,
+		"idempotent create":     policy.AnnotateIdempotentCreate,
+		"non-idempotent update": policy.AnnotateNonIdempotentUpdate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
