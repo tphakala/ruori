@@ -153,7 +153,7 @@ func (c *goldenConfig) hint() string {
 }
 
 // updating reports whether to write the file: the option when given, else the
-// environment variable, read on every call so the Go test cache sees it.
+// environment variable, read on every call.
 func (c *goldenConfig) updating() (bool, error) {
 	if c.update != nil {
 		return *c.update, nil
