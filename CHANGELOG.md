@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `policy`: `Install` on a server it already installed on passes each call to the first installation instead of sealing and fencing it a second time.
+- `policy`: `Install` on a server it already installed on no longer seals and fences each call a second time: the stack of the earlier `Install` of the same registrar passes the call through.
 
 ## [0.1.1] - 2026-12-18
 

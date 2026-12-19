@@ -337,10 +337,11 @@ func (r *Registrar) Finish() error {
 // sees the same set.
 //
 // Install can be called for any number of servers, concurrently, and more than
-// once for one server: the tools are replaced, and the middleware of a later
-// Install passes each call to the one already there, so a call is sealed,
-// fenced and hooked once. For a server built per request, pass
-// [Registrar.SchemaCache] in [mcp.ServerOptions] so the server finds the schemas the registrar derived,
+// once for one server: the tools are replaced, and the stack of the latest
+// Install of this registrar handles each call while the stack of an earlier
+// Install of it passes the call through, so a call is sealed, fenced and hooked
+// once. For a server built per request, pass [Registrar.SchemaCache] in
+// [mcp.ServerOptions] so the server finds the schemas the registrar derived,
 // except a schema given as a map, such as the one an any-input tool gets, which
 // each server resolves itself. Install does not hold the registrar's lock
 // while it adds to s, so code the server runs meanwhile (its logger, for one)
@@ -378,7 +379,8 @@ func (r *Registrar) finishedState(s *mcp.Server) frozen {
 }
 
 // stackKey marks a call's context once a registrar's stack has taken it, so
-// the stack of a second Install on the same server passes the call through.
+// the stack of an earlier Install of the same registrar on the same server
+// passes the call through.
 // The key holds the registry, so another registrar's stack on the same server
 // is not skipped.
 type stackKey struct{ reg *registry }

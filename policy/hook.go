@@ -68,9 +68,9 @@ type CallInfo struct {
 // goroutine. Nothing else on the path recovers it.
 //
 // A hook that passes next a context without the hook's values, such as
-// [context.Background], loses the mark that makes a second Install on one
-// server pass the call through, so on a server installed twice the hooks then
-// run a second time.
+// [context.Background], loses the mark that makes the stack of an earlier
+// Install of the same registrar on one server pass the call through, so on a
+// server installed twice the hooks then run a second time.
 type CallHook func(ctx context.Context, req *mcp.CallToolRequest, info CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error)
 
 // Use adds h to the hooks that run around every call to an exposed tool; see
