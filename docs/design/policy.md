@@ -83,7 +83,7 @@ The guarded `next`. Every `next` handed to a hook, not only the innermost, check
 
 What `next` returns, checked against go-sdk v1.8.0 and v1.9.1 with identical results:
 
-- a typed handler's error arrives as an error result whose `GetError` returns it, with the text not yet fenced; a `fence.Refuse` error is the same, with a `*fence.RefusalError` as the recorded error;
+- a typed handler's error arrives as an error result whose `GetError` returns it, with the text not yet fenced; a `fence.Refuse` error is the same, with a `*fence.RefusalError` as the recorded error; a plain error from a handler added with `Server.AddTool` arrives as the error with no result (v1.8.0 `mcp/server.go:1013-1025`);
 - a bare `*jsonrpc.Error` from a handler arrives as a nil result and that error;
 - an argument the SDK rejects arrives as an error result and the handler does not run;
 - a result is never nil when the error is nil: a raw handler's nil result, which v1.8.0 passes on and v1.9.1 replaces (v1.8.0 `mcp/server.go:1013-1025`, v1.9.1 `:1074-1078`), becomes an empty result, so what a hook gets is the same on both. A result of another type is an error.

@@ -32,11 +32,13 @@ type CallInfo struct {
 // from next, so a hook cannot reach a tool the policy hides or call another
 // exposed tool under this call's info. Pass next the hook's own ctx.
 //
-// What next returns: an error a handler returns arrives as an error result
-// whose GetError returns it (a fence.Refuse error included), with its text
-// not yet fenced; an argument the SDK rejects arrives the same way, and the
-// handler did not run. The error is non-nil for a bare *jsonrpc.Error from the
-// handler or the SDK, and for a failure the SDK returns as an error, such as an
+// What next returns: an error a typed handler returns arrives as an error
+// result whose GetError returns it (a fence.Refuse error included), with its
+// text not yet fenced; an error from a handler added with [mcp.Server.AddTool]
+// arrives as err with no result (go-sdk v1.8.0 mcp/server.go:1013-1025); an
+// argument a typed handler's SDK wrapper rejects arrives as an error result,
+// and the handler did not run. The error is non-nil for a bare
+// *jsonrpc.Error from the handler or the SDK, and for a failure the SDK returns as an error, such as an
 // output that does not match the tool's output schema. A success result is the
 // one the SDK built, with structuredContent and its JSON text copy when the
 // tool has an output type. The result is never nil when the error is nil.

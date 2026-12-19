@@ -363,6 +363,12 @@ func sdkRows(needsNameRan *atomic.Bool) []outcomeRow {
 			}
 			return ""
 		}},
+		{"raw_error", nil, func(got seen) string {
+			if got.err == nil || got.res != nil {
+				return "want the plain error and no result for a handler added with Server.AddTool"
+			}
+			return ""
+		}},
 		{"raw_nil", nil, func(got seen) string {
 			if got.err != nil || got.res == nil || got.res.IsError {
 				return "want a non-nil result and a nil error for a handler that returned neither"
@@ -400,11 +406,16 @@ func TestHookSeesHandlerOutcome(t *testing.T) {
 			return &mcp.CallToolResult{}, nil, nil
 		})
 		addRead(r, "raw_nil", fail(nil))
+		addRead(r, "raw_error", fail(nil))
 		addRead(r, "answers_itself", handled.handlerFor("answers_itself"))
 	})
 	s := installed(r)
-	// The tool added straight to the server under an exposed name returns no
-	// result and no error.
+	// Tools added straight to the server under exposed names: raw_error returns
+	// a plain error, raw_nil returns no result and no error.
+	s.AddTool(&mcp.Tool{Name: "raw_error", InputSchema: map[string]any{"type": "object"}},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return nil, errors.New("raw failure")
+		})
 	s.AddTool(&mcp.Tool{Name: "raw_nil", InputSchema: map[string]any{"type": "object"}},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var none *mcp.CallToolResult
