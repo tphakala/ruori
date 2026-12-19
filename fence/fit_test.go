@@ -99,6 +99,17 @@ func TestFit(t *testing.T) {
 			"cursor added only when cut", def, fence.DefaultMaxBytes, hosts,
 			sizeOf(cursorPage(len(hosts)), hosts) - 1, cursorPage(len(hosts)), -1, nil,
 		},
+		{
+			// The whole list is over the budget, so the search probes shorter
+			// prefixes, and each of them fails to marshal.
+			"build value that fails to marshal part way", def, fence.DefaultMaxBytes, hosts,
+			sizeOf(plainPage, hosts[:5]), func(prefix []string) any {
+				if len(prefix) < len(hosts) {
+					return json.Number("x")
+				}
+				return plainPage(prefix)
+			}, 0, fence.ErrMarshal,
+		},
 		{"build value that fails to marshal", def, fence.DefaultMaxBytes, hosts, 1 << 20, func([]string) any { return json.Number("x") }, 0, fence.ErrMarshal},
 	}
 	for _, tt := range tests {
@@ -113,24 +124,31 @@ func TestFit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Fit error: %v", err)
 			}
-			if tt.omitted >= 0 && omitted != tt.omitted {
-				t.Fatalf("omitted = %d, want %d", omitted, tt.omitted)
-			}
-			k := len(tt.items) - omitted
-			if len(text) > tt.budget {
-				t.Fatalf("text is %d bytes, budget %d", len(text), tt.budget)
-			}
-			if want := mustJSON(tt.f, tt.build(tt.items[:k])); text != want {
-				t.Fatalf("text is not the fenced build of the first %d items:\n got %q\nwant %q", k, text, want)
-			}
-			body := checkFenceLimit(t, text, tt.limit)
-			if strings.Contains(body, `"truncated"`) {
-				t.Fatalf("body is a truncation marker: %q", body)
-			}
-			if omitted > 0 && fits(tt.build(tt.items[:k+1]), tt.budget, tt.limit) {
-				t.Fatalf("%d items fit, but only %d were kept", k+1, k)
-			}
+			checkFit(t, tt.f, tt.limit, tt.budget, tt.items, tt.build, text, omitted, tt.omitted)
 		})
+	}
+}
+
+// checkFit asserts the contract of a Fit result. wantOmitted is the expected
+// count, or -1 to leave it to the longest-prefix check.
+func checkFit(tb testing.TB, f *fence.Fence, limit, budget int, items []string, build func([]string) any, text string, omitted, wantOmitted int) {
+	tb.Helper()
+	if wantOmitted >= 0 && omitted != wantOmitted {
+		tb.Fatalf("omitted = %d, want %d", omitted, wantOmitted)
+	}
+	k := len(items) - omitted
+	if len(text) > budget {
+		tb.Fatalf("text is %d bytes, budget %d", len(text), budget)
+	}
+	if want := mustJSON(f, build(items[:k])); text != want {
+		tb.Fatalf("text is not the fenced build of the first %d items:\n got %q\nwant %q", k, text, want)
+	}
+	body := checkFenceLimit(tb, text, limit)
+	if strings.Contains(body, `"truncated"`) {
+		tb.Fatalf("body is a truncation marker: %q", body)
+	}
+	if omitted > 0 && fits(build(items[:k+1]), budget, limit) {
+		tb.Fatalf("%d items fit, but only %d were kept", k+1, k)
 	}
 }
 
@@ -340,5 +358,73 @@ func TestFitStringBuildCalls(t *testing.T) {
 	}
 	if maxCalls := 1 + bits.Len(uint(len(s))); calls > maxCalls {
 		t.Fatalf("build called %d times, at most %d allowed", calls, maxCalls)
+	}
+}
+
+func TestFitStringMarshalFailurePartWay(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	build := func(cut string, cutBytes int) any {
+		if cutBytes != 0 {
+			return json.Number("x")
+		}
+		return cut
+	}
+	text, cutBytes, err := fence.FitString(f, overhead()+10, strings.Repeat("a", 100), build)
+	if !errors.Is(err, fence.ErrMarshal) || text != "" || cutBytes != 0 {
+		t.Fatalf("FitString = %q, %d, %v; want no text and a marshal error", text, cutBytes, err)
+	}
+}
+
+// TestOverBudgetCarriesNumbers checks the text of ErrOverBudget: the smallest
+// framed size and the budget, or the smallest body over the fence's limit. Each
+// build is larger for the empty prefix, which the search probes last, than for
+// the smallest candidate, so the error cannot just report the last probe.
+func TestOverBudgetCarriesNumbers(t *testing.T) {
+	const limit = 1024
+	limited := fence.MustNew("svc", "").WithMaxBytes(limit)
+	def := fence.MustNew("svc", "")
+	hosts := hostItems(10)
+	bigWhenEmpty := func(prefix []string) any {
+		if len(prefix) == 0 {
+			return strings.Repeat("a", 50)
+		}
+		return plainPage(prefix)
+	}
+	// 1100 body bytes of text for one item, 1101 for two, 1102 for none.
+	padded := func(prefix []string) any {
+		if len(prefix) == 0 {
+			return strings.Repeat("a", 1102)
+		}
+		return strings.Repeat("a", 1099+len(prefix))
+	}
+	cutString := func(cut string, _ int) any {
+		if cut == fence.CutMarker {
+			return cut + strings.Repeat("b", 10)
+		}
+		return cut
+	}
+	oneItem := len(mustJSON(unlimited, bigWhenEmpty(hosts[:1])))
+	oneBody := len(strings.Split(mustJSON(unlimited, padded(hosts[:1])), "\n")[2])
+
+	_, _, fitErr := fence.Fit(def, overhead(), hosts, bigWhenEmpty)
+	// "abcd" is 6 body bytes whole, "a\u2026" is 6, "ab\u2026" is 7 and the marker with its
+	// padding is 15.
+	_, _, stringErr := fence.FitString(def, overhead()+4, "abcd", cutString)
+	_, _, limitErr := fence.Fit(limited, 1<<20, hosts, padded)
+	tests := []struct {
+		name string
+		got  error
+		want string
+	}{
+		{"Fit budget", fitErr, fmt.Sprintf("%v: %d bytes, budget %d", fence.ErrOverBudget, oneItem, overhead())},
+		{"FitString budget", stringErr, fmt.Sprintf("%v: %d bytes, budget %d", fence.ErrOverBudget, overhead()+6, overhead()+4)},
+		{"body limit", limitErr, fmt.Sprintf("%v: body %d bytes, limit %d", fence.ErrOverBudget, oneBody, limit)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !errors.Is(tt.got, fence.ErrOverBudget) || tt.got.Error() != tt.want {
+				t.Fatalf("error = %v, want %q", tt.got, tt.want)
+			}
+		})
 	}
 }
