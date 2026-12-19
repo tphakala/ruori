@@ -7,7 +7,8 @@
 //   - policy: tool classes, annotation presets and a registrar that decides
 //     which tools a server exposes.
 //   - fence: an untrusted-data fence for tool and resource output.
-//   - mcptest: an in-memory client session helper and tool-quality checks.
+//   - mcptest: an in-memory client session helper, tool-quality checks and a
+//     golden file of the tool surface.
 //
 // Later releases are planned to add serve, envconfig, redact, doctor and httpretry.
 // The plan, package list and release order are in docs/plan.md.

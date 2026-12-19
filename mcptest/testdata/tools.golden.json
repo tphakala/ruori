@@ -1,0 +1,72 @@
+[
+  {
+    "name": "create_zone",
+    "title": "",
+    "description": "Creates a zone.",
+    "annotations": {
+      "title": "Create zone",
+      "readOnlyHint": false,
+      "destructiveHint": null,
+      "idempotentHint": false,
+      "openWorldHint": null
+    },
+    "inputSchema": {
+      "type": "object"
+    },
+    "outputSchema": {
+      "properties": {
+        "id": {
+          "description": "New zone id.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "list_zones",
+    "title": "List zones",
+    "description": "Lists the DNS zones the caller can read.",
+    "annotations": {
+      "title": "",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "inputSchema": {
+      "properties": {
+        "view": {
+          "description": "Which view to list.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "outputSchema": null
+  },
+  {
+    "name": "zone_info",
+    "title": "",
+    "description": "Returns <records> & more for one zone.",
+    "annotations": null,
+    "inputSchema": {
+      "properties": {
+        "name": {
+          "description": "Zone name.",
+          "maxLength": 255,
+          "type": "string"
+        },
+        "ttl": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "outputSchema": null
+  }
+]

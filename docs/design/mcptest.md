@@ -4,12 +4,13 @@ Design note for `github.com/tphakala/ruori/mcptest`. It is reviewed before the c
 
 ## Purpose
 
-An MCP client chooses tools from their names, titles, descriptions and annotations. Each server in the family carries its own test that checks those fields, and the copies disagree on details. `mcptest` is one linter with the details turned into options, plus two helpers to read the tools a server lists over a real in-memory session.
+An MCP client chooses tools from their names, titles, descriptions and annotations. Each server in the family carries its own test that checks those fields, and the copies disagree on details. `mcptest` is one linter with the details turned into options, two helpers to read the tools a server lists over a real in-memory session, and a golden-file assertion that pins the whole tool surface.
 
 - `Connect(tb, s)` connects a client to `s` over an in-memory transport and returns the session. Both sessions close in `tb.Cleanup`; a connect error is `tb.Fatalf`.
 - `ListTools(tb, s)` returns every listed tool, following pagination, and closes its sessions before it returns.
 - `Lint(tools, opts...)` returns every finding for a tool list. It does not need a server, so a test can lint a literal list.
 - `AssertTools(tb, s, opts...)` lists the tools and reports each finding with `tb.Errorf`, so one run shows every defect.
+- `AssertGolden(tb, tools, path, opts...)` compares a tool list with a golden JSON file (see Golden file below).
 
 ## Findings
 
@@ -67,6 +68,43 @@ The default warning group will probably fail a server whose delete tools describ
 
 A description mentions another tool only as a whole word. The rune before the name must be absent or outside the tool-name runes (`A-Z`, `a-z`, `0-9`, `_`, `-`, `.`, from `validToolNameRune` in go-sdk v1.8.0 `mcp/tool.go:189-194`). The rune after it must be absent, outside that set, or a `.` that is not followed by a name rune, so a sentence-ending period still counts. So `agy_run` does not count as a mention inside `agy_run_sync`, and `see a.list.` mentions `a.list` while `see a.list.x` does not. The rule is skipped when only one tool is listed.
 
+## Golden file
+
+A linter checks rules; it does not notice that a description changed or a hint flipped. `AssertGolden(tb, tools, path, opts...)` renders a tool list in a fixed JSON form and compares it with the file at `path`, so a change to what a client sees shows in the diff of a pull request. It takes `[]*mcp.Tool`, so `AssertGolden(t, mcptest.ListTools(t, s), "testdata/tools.golden.json")` pins the listed tools and `AssertGolden(t, tools, path)` over `policy.Registrar.Tools` pins every registered tool, hidden ones included.
+
+The form is a JSON array sorted by name. Each element has these keys in this order, all always present except `description` under `GoldenOmitDescription`:
+
+```json
+{
+  "name": "alpha",
+  "title": "Alpha",
+  "description": "...",
+  "annotations": {
+    "title": "",
+    "readOnlyHint": true,
+    "destructiveHint": null,
+    "idempotentHint": false,
+    "openWorldHint": false
+  },
+  "inputSchema": { },
+  "outputSchema": null
+}
+```
+
+- `title` is `Tool.Title` and `annotations.title` is `Annotations.Title`; both are shown because the lint rule accepts either. `annotations` is `null` when the tool has none.
+- `destructiveHint` and `openWorldHint` are `null` when unset, because a client reads unset as true and false is a different statement. `readOnlyHint` and `idempotentHint` are plain bools in the SDK, so they are always `true` or `false`.
+- Schemas go through `json.Marshal` and `json.Unmarshal` into generic values, the normalization the schema walk uses (without the object check), so a literal map, a `json.RawMessage` and a `*jsonschema.Schema` give the same text as the map a client decodes, and map keys come out sorted. An absent output schema is `null`. A non-object schema is recorded, not rejected; judging a schema is the linter's job.
+- The tool description is in the file by default, because it is the text a model reads most. `GoldenOmitDescription()` leaves out the tool description only; property descriptions inside the schemas stay.
+- `_meta` and icons are left out: `_meta` holds arbitrary values (a build id there would churn the file) and icons are display data, often large data URIs.
+- The file has two-space indentation, LF line endings and one trailing newline. `SetEscapeHTML(false)` keeps `<`, `>` and `&` readable. The fence rule against that setting (`docs/plan.md`, `fence`) does not apply: the fence output is read by a model, this file by people in a diff.
+- The form is written by an explicit struct, not by marshaling `mcp.Tool`, so a field the SDK adds, or the `MCPGODEBUG=hintomitempty=1` setting that changes how annotations marshal, cannot change the file. Two tools with the same name stop the test, because the order would then depend on the input.
+
+**Update switch.** Update mode is on when the `MCPTEST_UPDATE_GOLDEN` environment variable parses as true with `strconv.ParseBool` (`1`, `t`, `true` and so on); empty or false compares; any other value stops the test with `Fatalf` naming the variable. `GoldenUpdate(b)` replaces the variable both ways (true updates, false compares), so a test with its own `-update` flag passes it as `GoldenUpdate(*update)`, and a test that must not depend on the shell passes `GoldenUpdate(false)`. The library registers no flag, which would panic in a program that has one with the same name. The variable is read on every call, so changing it reruns a cached `go test` result. In update mode the helper creates missing directories, writes the file, logs its path and the test passes, as the Go toolchain's own update flags behave. So do not export the variable in CI: every golden test would pass while rewriting files.
+
+**Failure output.** A missing file is one `tb.Errorf` that says how to write it; a missing file is never a pass and never created without the switch. A mismatch is one `tb.Errorf` with the file line and tool where the first difference is, then the lines between the first and last differing line (`- ` from the file, `+ ` from the tools) with three lines of context, at most 40 lines per side, and how to update. The diff trims the common head and tail, so it is exact for one localized change and still points at the first change otherwise; it has no diff dependency. The tool in the header is the last tool whose `name` line comes before the difference, so a difference that adds a tool names the tool before it. Setup errors (a schema that does not marshal, a duplicate name, a bad variable, a read or write error other than a missing file) are `tb.Fatalf` with the prefix `mcptest: golden:`.
+
+**Windows.** The file is read with CRLF replaced by LF before the comparison, so a checkout with `core.autocrlf=true` still matches; the rendered JSON never holds a raw CR, because `encoding/json` writes it as `\r` inside strings. The helper always writes LF. A consumer that wants the file kept LF adds `*.golden.json text eol=lf` to `.gitattributes`.
+
 ## Limits
 
 - `ReadOnlyHint` and `IdempotentHint` are plain bools on `mcp.ToolAnnotations`, so unset and false cannot be told apart. `ExpectTools` compares them as bools; only `DestructiveHint` and `OpenWorldHint` can be unset.
@@ -76,3 +114,8 @@ A description mentions another tool only as a whole word. The rune before the na
 - `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
 - Tool names are not checked: go-sdk v1.8.0 only logs an invalid name at registration (`mcp/server.go:316-318`), and a name's style is a house rule (`Check`).
 - Schemas are checked for descriptions and the `enum=` leak, not for validity.
+- A golden of `ListTools` output sees only the tools the server lists, so a policy that hides tools hides them from the file too; pin `policy.Registrar.Tools` to cover them.
+- `_meta` and icons are not in the golden file.
+- Numbers in schemas are float64 after normalization, so an integer beyond 2^53 loses precision and `1.0` reads as `1`.
+- A change to the golden form in a ruori release rewrites every consumer's file on its next update, and the release notes call it out.
+- Two tests that write the same path in update mode race.
