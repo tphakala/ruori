@@ -235,6 +235,12 @@ func refusalWithDetailCases(f *fence.Fence) []callCase {
 			result: failWith(fence.RefuseWith(refusalReason, failingDetail())), want: errText(refusalReason),
 		},
 		{
+			// A typed nil pointer is not a nil detail: it is fenced as null.
+			name: "refusal with a typed nil detail", kind: typedTool,
+			result: failWith(fence.RefuseWith(refusalReason, (*hostPage)(nil))),
+			want:   outcome{IsError: true, Texts: []string{refusalReason, mustJSON(f, nil)}},
+		},
+		{
 			name: "refusal with nil detail", kind: typedTool,
 			result: failWith(fence.RefuseWith(refusalReason, nil)), want: errText(refusalReason),
 		},
@@ -733,6 +739,10 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 			err: fmt.Errorf("upstream said %s: %w", injection, fence.RefuseWith(refusalReason, detail)),
 		},
 		{
+			name: "refusal with a typed nil detail", message: refusalReason + "\n" + mustJSON(f, nil),
+			err: fence.RefuseWith(refusalReason, (*hostPage)(nil)),
+		},
+		{
 			name: "refusal with a detail that cannot be marshaled", message: refusalReason,
 			err: fence.RefuseWith(refusalReason, failingDetail()),
 		},
@@ -825,21 +835,29 @@ func TestMiddlewareFencesOtherMethodErrors(t *testing.T) {
 
 func TestMiddlewareKeepsOtherMethodErrorForOuterMiddleware(t *testing.T) {
 	f := fence.MustNew("svc", "")
-	errs := map[string]error{
-		"plain error":                 fmt.Errorf("upstream %s: %w", injection, errUpstream),
-		"wrapped refusal":             fmt.Errorf("%w: %w", errUpstream, fence.Refuse("no")),
-		"refusal with failing detail": fmt.Errorf("%w: %w", errUpstream, fence.RefuseWith("no", failingDetail())),
+	errs := map[string]struct {
+		err error
+		// recorded is whether the recorded error must match ErrMarshal.
+		recorded bool
+	}{
+		"plain error":                 {err: fmt.Errorf("upstream %s: %w", injection, errUpstream)},
+		"wrapped refusal":             {err: fmt.Errorf("%w: %w", errUpstream, fence.Refuse("no"))},
+		"refusal with failing detail": {err: fmt.Errorf("%w: %w", errUpstream, fence.RefuseWith("no", failingDetail())), recorded: true},
 	}
 	for _, mc := range methodCalls() {
-		for name, err := range errs {
+		for name, tc := range errs {
 			t.Run(mc.name+" "+name, func(t *testing.T) {
 				s := newServer(f, 1)
 				rec := &errorRecorder{}
 				s.AddReceivingMiddleware(rec.middleware)
-				addMethodHandlers(s, err)
+				addMethodHandlers(s, tc.err)
 				_ = mc.call(t, connect(t, s))
 				if got, _ := rec.seen(mc.name); !errors.Is(got, errUpstream) {
 					t.Fatalf("outer middleware saw %v, want a match for %v", got, errUpstream)
+				}
+				// The detail that failed to marshal is recorded for logs.
+				if got, _ := rec.seen(mc.name); tc.recorded != errors.Is(got, fence.ErrMarshal) {
+					t.Fatalf("outer middleware saw %v, ErrMarshal match = %v", got, errors.Is(got, fence.ErrMarshal))
 				}
 			})
 		}
