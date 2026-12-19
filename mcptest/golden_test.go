@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -173,6 +174,43 @@ func TestAssertGoldenReportsMismatch(t *testing.T) {
 	}
 }
 
+func TestAssertGoldenBoundsTheDiff(t *testing.T) {
+	// Each of the 30 properties takes four lines, and only its description
+	// line differs, so the region between the first and the last difference
+	// is 29*4+1 = 117 lines on each side; 40 of them are shown.
+	const props, perProp, shown = 30, 4, 40
+	build := func(description string) []*mcp.Tool {
+		properties := map[string]any{}
+		for i := range props {
+			properties[fmt.Sprintf("p%02d", i)] = map[string]any{"type": "string", "description": description}
+		}
+		return []*mcp.Tool{{Name: "a", InputSchema: map[string]any{"type": "object", "properties": properties}}}
+	}
+	path := filepath.Join(t.TempDir(), "tools.golden.json")
+	mcptest.AssertGolden(t, build("old"), path, mcptest.GoldenUpdate(true))
+
+	rec := &recorder{TB: t}
+	mcptest.AssertGolden(rec, build("new"), path, mcptest.GoldenUpdate(false))
+	if len(rec.errs) != 1 {
+		t.Fatalf("Errorf called %d times, want 1: %q", len(rec.errs), rec.errs)
+	}
+	more := fmt.Sprintf("... %d more lines", (props-1)*perProp+1-shown)
+	for _, prefix := range []string{"- ", "+ "} {
+		n := 0
+		for line := range strings.SplitSeq(rec.errs[0], "\n") {
+			if strings.HasPrefix(line, prefix) {
+				n++
+			}
+		}
+		if n != shown+1 {
+			t.Errorf("%q lines = %d, want %d shown lines and the marker", prefix, n, shown)
+		}
+		if !hasLine(rec.errs[0], prefix, more) {
+			t.Errorf("report lacks the %q line %q:\n%s", prefix, more, rec.errs[0])
+		}
+	}
+}
+
 func TestAssertGoldenMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tools.golden.json")
 	rec := &recorder{TB: t}
@@ -227,6 +265,21 @@ func TestAssertGoldenUpdateSwitch(t *testing.T) {
 			t.Fatalf("Errorf calls = %q, want the missing file reported", rec.errs)
 		}
 	})
+
+	for _, value := range []string{"false", "maybe"} {
+		t.Run("the option true wins over the value "+value, func(t *testing.T) {
+			t.Setenv("MCPTEST_UPDATE_GOLDEN", value)
+			path := filepath.Join(t.TempDir(), "tools.golden.json")
+			f := &fakeTB{TB: t}
+			goldenOn(f, tools, path, mcptest.GoldenUpdate(true))
+			if f.fatal != "" {
+				t.Fatalf("Fatalf = %q, want the option to decide without reading the variable", f.fatal)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("GoldenUpdate(true) did not write the file: %v", err)
+			}
+		})
+	}
 
 	t.Run("an unparsable value stops the test", func(t *testing.T) {
 		t.Setenv("MCPTEST_UPDATE_GOLDEN", "maybe")
