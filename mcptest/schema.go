@@ -217,7 +217,8 @@ func (w walker) yieldProperties(members []member) bool {
 	return true
 }
 
-// walkProperties yields the properties that depth requires a description for.
+// walkProperties yields every property location at depth, each with whether a
+// member of its in-place group describes it.
 func walkProperties(root map[string]any, depth DescriptionDepth) iter.Seq[schemaProperty] {
 	return func(yield func(schemaProperty) bool) {
 		switch depth {
