@@ -42,6 +42,7 @@ tasks:
     desc: Run the fuzz targets for a short bounded time each
     cmds:
       - go test -run='^$' -fuzz='^FuzzText$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
+      - go test -run='^$' -fuzz='^FuzzFitString$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
 
   vet:
     desc: Run go vet for amd64 and arm64 (the rules task vets the rules module)

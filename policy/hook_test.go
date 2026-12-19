@@ -246,6 +246,35 @@ func TestHookReturnIsFenced(t *testing.T) {
 	}
 }
 
+func TestHookRefusalWithDetail(t *testing.T) {
+	t.Parallel()
+	const reason = "the upstream refused the field values"
+	detail := map[string]string{"messages": forged}
+	r := finishedRead(t, func(r *policy.Registrar) {
+		r.Use(func(context.Context, *mcp.CallToolRequest, policy.CallInfo, mcp.ToolHandler) (*mcp.CallToolResult, error) {
+			return nil, fence.RefuseWith(reason, detail)
+		})
+		addRead(r, "tool", calls{}.handlerFor("tool"))
+	})
+	res, err := mcptest.Connect(t, installed(r)).CallTool(t.Context(), &mcp.CallToolParams{Name: "tool"})
+	if err != nil {
+		t.Fatalf("CallTool = %v, want a result", err)
+	}
+	fenced, err := testFence.JSON(detail)
+	if err != nil {
+		t.Fatalf("JSON(detail) = %v", err)
+	}
+	var got []string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			got = append(got, tc.Text)
+		}
+	}
+	if want := []string{reason, fenced}; !res.IsError || !slices.Equal(got, want) {
+		t.Errorf("tool = %q (isError %v), want an error result with the reason unfenced, then the fenced detail: %q", got, res.IsError, want)
+	}
+}
+
 type counter struct {
 	N int `json:"n"`
 }

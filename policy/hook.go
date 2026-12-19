@@ -44,14 +44,15 @@ type CallInfo struct {
 // tool has an output type. The result is never nil when the error is nil.
 //
 // What the client sees of a hook's return follows the fence rules for a
-// handler's: a fence.Refuse error is the server's own text, unfenced; any
-// other error, and an error result that does not record a refusal, is fenced. A
-// text item added to a successful result is left as written, and so is the text
-// of an error result a hook turns into a success by clearing IsError. A nil
-// result with a nil error becomes an empty result. A text item added to an
-// error result that records a fence.Refuse error with SetError, as the SDK does
-// for a typed handler's error, is lost: the refusal's text replaces the whole
-// content (fence/middleware.go:196-199).
+// handler's: a fence.Refuse error is the server's own text, unfenced, and a
+// fence.RefuseWith error is its reason, unfenced, followed by its detail,
+// fenced; any other error, and an error result that does not record a
+// refusal, is fenced. A text item added to a successful result is left as
+// written, and so is the text of an error result a hook turns into a success
+// by clearing IsError. A nil result with a nil error becomes an empty result.
+// A text item added to an error result that records a refusal with SetError,
+// as the SDK does for a typed handler's error, is lost: the refusal's own
+// texts replace the whole content (fence/middleware.go:237-238).
 //
 // The result next returns can be the handler's own value, so copy it before
 // changing it, as the fence does. A shallow copy keeps the error the result
