@@ -9,7 +9,9 @@
 // selectors and angle-bracket lookalikes as \uXXXX. The body is one line and
 // the closing tag appears only at its end. A body longer than the fence's limit
 // (DefaultMaxBytes unless changed) is replaced by a truncation marker, see
-// [Fence.WithMaxBytes].
+// [Fence.WithMaxBytes]. That is the last resort: [Fit] and [FitString] cut a
+// list or a long string to a byte budget measured on the whole fenced text, so
+// the result is never a marker.
 //
 // A fenced tool returns no structuredContent and declares no output schema:
 // use [Fence.Result] and [Fence.ErrorResult] in a handler whose output type is
@@ -20,8 +22,10 @@
 // server it installs on), it fences the text of every handler error, of an
 // error result and of a request that fails, unless the error is a
 // [*RefusalError] (build one with [Refuse]), a [*MarshalError] or a bare
-// go-sdk jsonrpc.Error, whose own text is the server's. It also removes the
-// structuredContent copy the SDK adds next to a fenced result.
+// go-sdk jsonrpc.Error, whose own text is the server's. A [*RefusalError]
+// built with [RefuseWith] reaches the client as its reason followed by its
+// detail, which the middleware fences. It also removes the structuredContent
+// copy the SDK adds next to a fenced result.
 package fence
 
 import (
@@ -58,6 +62,10 @@ const (
 	shortEscapeLen = 2             // a backslash and one character
 	escapeLen      = 6             // \uXXXX
 	pairLen        = 2 * escapeLen // \uD8XX\uDCXX
+
+	// frameNewlines is the line breaks a fenced text holds: after the note, the
+	// opening tag and the body.
+	frameNewlines = 3
 )
 
 // errErrorPanicked is the cause of a [*MarshalError] for an error value whose
@@ -172,21 +180,37 @@ func noteProblem(note string) string {
 // top-level error value that does not implement json.Marshaler is encoded as
 // its Error text, because json.Marshal would give {}. The body is then escaped
 // (see the package documentation) and, when longer than the fence's limit,
-// replaced by a truncation marker (see [Fence.WithMaxBytes]). A failure,
-// including an error value whose Error method panics, is returned as a
-// [*MarshalError], whose text never includes the value. JSON panics on a nil
-// or zero-value Fence.
+// replaced by a truncation marker (see [Fence.WithMaxBytes]); to keep a list or
+// a long string whole, cut it to a byte budget first with [Fit] or
+// [FitString]. A failure, including an error value whose Error method panics,
+// is returned as a [*MarshalError], whose text never includes the value. JSON
+// panics on a nil or zero-value Fence.
 func (f *Fence) JSON(v any) (string, error) {
 	f.mustInit()
+	b, err := marshalBody(v)
+	if err != nil {
+		return "", err
+	}
+	return f.frame(f.limit(b)), nil
+}
+
+// marshalBody returns v marshaled and escaped, before the fence's limit is
+// applied, or a [*MarshalError]. It is the one step every output goes through:
+// [Fence.JSON], [Fence.Text], the detail of a [RefuseWith] error and the probes
+// of [Fit] and [FitString]. A transform planned for the body (see
+// docs/design/fence.md) belongs here, so that it applies to every output and
+// the fitting functions count its result; it will make this a method of the
+// Fence that owns the transform.
+func marshalBody(v any) ([]byte, error) {
 	data, ok := errorText(v)
 	if !ok {
-		return "", &MarshalError{Type: fmt.Sprintf("%T", v), err: errErrorPanicked}
+		return nil, &MarshalError{Type: fmt.Sprintf("%T", v), err: errErrorPanicked}
 	}
 	b, err := json.Marshal(data)
 	if err != nil {
-		return "", &MarshalError{Type: fmt.Sprintf("%T", v), err: err}
+		return nil, &MarshalError{Type: fmt.Sprintf("%T", v), err: err}
 	}
-	return f.wrap(b), nil
+	return escapeBody(b), nil
 }
 
 // errorText returns the Error text of a top-level error value that has no JSON
@@ -225,12 +249,12 @@ func errorString(e error) (text string, ok bool) {
 // panics on a nil or zero-value Fence.
 func (f *Fence) Text(s string) string {
 	f.mustInit()
-	b, err := json.Marshal(s)
+	b, err := marshalBody(s)
 	if err != nil {
-		// json.Marshal does not fail on a string.
+		// A string has no Error method and json.Marshal does not fail on it.
 		panic("fence: cannot marshal a string")
 	}
-	return f.wrap(b)
+	return f.frame(f.limit(b))
 }
 
 // Result returns a tool result whose only content is f.JSON(v), with no
@@ -253,7 +277,8 @@ func (f *Fence) Result(v any) (*mcp.CallToolResult, any, error) {
 // request URL with its query string, and net/http masks only the password of a
 // userinfo part (stripPassword, net/http/client.go in go1.27.5). The text goes
 // to the client and its model provider as it is. For the server's own message,
-// return [Refuse]; the middleware leaves that unfenced.
+// return [Refuse]; the middleware leaves that unfenced. For the server's own
+// reason together with upstream detail, return [RefuseWith].
 func (f *Fence) ErrorResult(v any) (*mcp.CallToolResult, any, error) {
 	res, err := f.result(v, true)
 	return res, nil, err
@@ -284,8 +309,10 @@ func (f *Fence) Instructions() string {
 // limit. A longer body is replaced by {"truncated":true,"totalBytes":M,"prefix":"..."},
 // where M is the length of the full body and prefix is the longest prefix of
 // the full body, cut between runes and between escape sequences, for which the
-// marker still fits in n bytes. The closing tag stays last. It panics on a nil
-// or zero-value Fence, a negative n, and 0 < n < 1024.
+// marker still fits in n bytes. The closing tag stays last. The marker is the
+// last resort: [Fit] and [FitString] never return one, and the limit only
+// bounds what they fit. It panics on a nil or zero-value Fence, a negative n,
+// and 0 < n < 1024.
 func (f *Fence) WithMaxBytes(n int) *Fence {
 	f.mustInit()
 	if n < 0 || (n > 0 && n < minMaxBytes) {
@@ -296,10 +323,15 @@ func (f *Fence) WithMaxBytes(n int) *Fence {
 	return &g
 }
 
-// wrap escapes and bounds the marshaled body b and puts the fence around it.
-func (f *Fence) wrap(b []byte) string {
-	body := f.limit(escapeBody(b))
+// frame puts the fence around body, which must be the output of
+// [Fence.limit].
+func (f *Fence) frame(body []byte) string {
 	return f.note + "\n" + f.open + "\n" + string(body) + "\n" + closeTag
+}
+
+// frameLen returns the length of the fenced text for a body of bodyLen bytes.
+func (f *Fence) frameLen(bodyLen int) int {
+	return len(f.note) + len(f.open) + bodyLen + len(closeTag) + frameNewlines
 }
 
 // mustEscape reports whether the fence writes r as a \u escape.

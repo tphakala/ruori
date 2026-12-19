@@ -26,9 +26,10 @@
 //
 // [NewRegistrar] takes the fence.Fence of the server, and Install adds its
 // middleware to every server, so the text of an error reaches the client inside
-// the fence unless it is a fence.Refuse error, a fence marshal error or a bare
-// protocol error, which are the server's own words, so a handler does not build
-// one from upstream text. That covers an error a handler or a call hook returns.
+// the fence unless it is a fence.Refuse or fence.RefuseWith refusal (whose
+// detail is fenced), a fence marshal error or a bare protocol error, which are
+// the server's own words, so a handler does not build one from upstream text.
+// That covers an error a handler or a call hook returns.
 //
 // The classes, the exposure decision and the reasons for both are in
 // docs/design/policy.md.

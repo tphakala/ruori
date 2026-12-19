@@ -52,7 +52,10 @@ func (e *fencedError) Unwrap() error { return e.err }
 //     and its message is upstream text.
 //   - An error that holds a [*RefusalError] or a [*MarshalError] becomes an
 //     error result with that error's own text, unfenced; wrapper text is
-//     dropped.
+//     dropped. A [*RefusalError] built with [RefuseWith] gives two text items:
+//     the reason, unfenced, and the detail fenced with f, whatever it
+//     holds. A detail that cannot be marshaled leaves the reason
+//     alone and is recorded, see the last paragraph.
 //   - Any other error becomes an error result with its text fenced. Fencing
 //     does not make an error safe to return: its text still reaches the client
 //     and its model provider, so a transport error that holds a URL with a key
@@ -65,7 +68,8 @@ func (e *fencedError) Unwrap() error { return e.err }
 //     (no recover in go-sdk v1.8.0 mcp/ or internal/jsonrpc2/), so a typed
 //     handler must not return such an error.
 //   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
-//     SetError as the only text, and otherwise has each text block that is not a
+//     SetError as the only text (the reason and the fenced detail for a
+//     [RefuseWith] error), and otherwise has each text block that is not a
 //     fence made by this package fenced, a block over f's body limit included.
 //     Other content types are left as they are.
 //   - A result with a fenced text block loses its structuredContent and the
@@ -78,11 +82,16 @@ func (e *fencedError) Unwrap() error { return e.err }
 // For every other method a failed request gets the same error rules: a bare
 // *jsonrpc.Error passes, and any other error becomes an error that reads as
 // the refusal's own text or as the fenced error text and unwraps to the
-// original, so the wire code is the one the SDK takes from the chain. A
-// successful result passes unchanged.
+// original, so the wire code is the one the SDK takes from the chain. For a
+// [RefuseWith] error the message is the reason, a line break and the fenced
+// detail. A successful result passes unchanged.
 //
 // The error recorded with SetError on a result, and the error a failed request
-// unwraps to, still hold the handler's error for middleware added later.
+// unwraps to, still hold the handler's error for middleware added later; when
+// the detail of a [RefuseWith] error cannot be marshaled, that error is joined
+// to the [*MarshalError]. Adding it twice is meant for one fence: with two
+// different fences, the outer one renders the detail of a tools/call error with
+// its own fence, and a failed request keeps the message the inner one made.
 func (f *Fence) Middleware() mcp.Middleware {
 	f.mustInit()
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -105,8 +114,8 @@ func (f *Fence) toolOutcome(res mcp.Result, err error) (mcp.Result, error) {
 		if w, ok := bareWireError(err); ok {
 			return nil, w
 		}
-		text, kept := f.clientText(err)
-		out := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+		texts, kept := f.clientText(err)
+		out := &mcp.CallToolResult{Content: textContents(texts)}
 		out.SetError(kept)
 		return out, nil
 	}
@@ -130,14 +139,14 @@ func (f *Fence) requestError(err error) error {
 	if done, ok := errors.AsType[*fencedError](err); ok && done != nil {
 		return done
 	}
-	text, kept := f.clientText(err)
+	texts, kept := f.clientText(err)
 	if w, ok := errors.AsType[*jsonrpc.Error](kept); ok && w == nil {
 		// go-sdk reads the code of a wire error it finds in the chain and would
 		// dereference a nil one (internal/jsonrpc2/messages.go:139-143, go-sdk
 		// v1.8.0), so the wrapper does not unwrap to it.
 		kept = nil
 	}
-	return &fencedError{text: text, err: kept}
+	return &fencedError{text: strings.Join(texts, "\n"), err: kept}
 }
 
 // bareWireError returns err when it is itself a non-nil *jsonrpc.Error, with no
@@ -155,37 +164,69 @@ func bareWireError(err error) (*jsonrpc.Error, bool) {
 	return w, ok && w != nil
 }
 
-// ownError returns the [*RefusalError] or [*MarshalError] found in err's chain,
-// or nil. A typed nil pointer counts as not found: calling its Error method
-// would panic.
-func ownError(err error) error {
+// ownTexts returns the texts a client sees for the [*RefusalError] or
+// [*MarshalError] found in err's chain, and the error to record for
+// server-side logging; texts is nil when err holds neither. A typed nil pointer
+// counts as not found: calling its Error method would panic. The texts are the
+// own text of the error found. For a [*RefusalError] with a detail they are its
+// reason followed by the detail fenced with f, which is always fenced, whatever
+// the detail holds. A detail that cannot be marshaled is left out, and its
+// [*MarshalError] is joined into the recorded error unless that error already
+// matches [ErrMarshal], so a second pass over a recorded error leaves it as it
+// is.
+func (f *Fence) ownTexts(err error) (texts []string, kept error) {
 	if err == nil {
-		return nil
+		return nil, nil
 	}
 	if e, ok := errors.AsType[*RefusalError](err); ok && e != nil {
-		return e
+		return f.refusalTexts(e, err)
 	}
 	if e, ok := errors.AsType[*MarshalError](err); ok && e != nil {
-		return e
+		return []string{e.Error()}, err
 	}
-	return nil
+	return nil, nil
 }
 
-// clientText returns the text a client may see for err, and the error to
+// refusalTexts returns the texts and the recorded error for e, which was found
+// in err's chain; see [Fence.ownTexts].
+func (f *Fence) refusalTexts(e *RefusalError, err error) (texts []string, kept error) {
+	if e.detail == nil {
+		return []string{e.msg}, err
+	}
+	fenced, merr := f.JSON(e.detail)
+	if merr == nil {
+		return []string{e.msg, fenced}, err
+	}
+	if !errors.Is(err, ErrMarshal) {
+		err = errors.Join(err, merr)
+	}
+	return []string{e.msg}, err
+}
+
+// clientText returns the texts a client may see for err, and the error to
 // record for server-side logging: err itself, or a [*MarshalError] around it
-// when its Error method panics. The text is the own text of a refusal or marshal
-// error found in err, and the fenced Error text otherwise.
-func (f *Fence) clientText(err error) (text string, kept error) {
-	if own := ownError(err); own != nil {
-		return own.Error(), err
+// when its Error method panics, or err joined to the [*MarshalError] of a
+// refusal detail (see ownTexts). The texts are the own texts of a refusal or
+// marshal error found in err, and the fenced Error text otherwise.
+func (f *Fence) clientText(err error) (texts []string, kept error) {
+	if own, kept := f.ownTexts(err); own != nil {
+		return own, kept
 	}
 	s, ok := errorString(err)
 	if !ok {
 		me := &MarshalError{Type: fmt.Sprintf("%T", err), err: err}
-		text = me.Error()
-		return text, me
+		return []string{me.Error()}, me
 	}
-	return f.Text(s), err
+	return []string{f.Text(s)}, err
+}
+
+// textContents returns one text block per text.
+func textContents(texts []string) []mcp.Content {
+	out := make([]mcp.Content, len(texts))
+	for i, t := range texts {
+		out[i] = &mcp.TextContent{Text: t}
+	}
+	return out
 }
 
 // errorResult returns a copy of the error result res with only fenced or own
@@ -193,8 +234,9 @@ func (f *Fence) clientText(err error) (text string, kept error) {
 func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 	out := *res
 	out.StructuredContent = nil
-	if own := ownError(res.GetError()); own != nil {
-		out.Content = []mcp.Content{&mcp.TextContent{Text: own.Error()}}
+	if texts, kept := f.ownTexts(res.GetError()); texts != nil {
+		out.Content = textContents(texts)
+		out.SetError(kept)
 		return &out
 	}
 	// The SDK's copy of the structured value is dropped only when a fenced block

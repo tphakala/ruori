@@ -52,3 +52,34 @@ func FuzzText(f *testing.F) {
 		}
 	})
 }
+
+// FuzzFitString checks that a fitted string is never over budget or the body
+// limit, never a truncation marker, and is cut only on a unit boundary, with
+// the next unit not fitting.
+func FuzzFitString(f *testing.F) {
+	for _, tt := range forgeryCases() {
+		if s, ok := tt.v.(string); ok {
+			f.Add(s, uint16(200))
+		}
+	}
+	f.Add("a\xffb", uint16(0))
+	f.Add("\u2028\u2029\r\n<>&", uint16(10))
+	f.Add("\xe2\x82", uint16(0))
+	f.Add(strings.Repeat("<\U000e0041\"\\", 400), uint16(1500))
+	f.Add(strings.Repeat("\U0001f600", 600), uint16(300))
+	const limit = 1024
+	fences := []struct {
+		f     *fence.Fence
+		limit int
+	}{
+		{fence.MustNew("svc", "").WithMaxBytes(0), 0},
+		{fence.MustNew("svc", "").WithMaxBytes(limit), limit},
+	}
+	f.Fuzz(func(t *testing.T, s string, slack uint16) {
+		for _, tt := range fences {
+			// The marker alone always fits this budget, so FitString has an answer.
+			budget := len(tt.f.Text(fence.CutMarker)) + int(slack)%4096
+			checkFitString(t, tt.f, tt.limit, budget, s)
+		}
+	})
+}

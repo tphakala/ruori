@@ -10,7 +10,7 @@ A server that exposes tools to a model should expose only the tools its operator
 - a `Policy` (classes, toolsets, allow and deny lists) decides which tools are exposed;
 - the allowed tools are installed on a server, and the others never reach it, so `tools/list` does not show them and a call to one is an unknown-tool error;
 - `Install` seals the server, so a tool added to it some other way under a name the policy does not expose is neither listed nor callable;
-- `Install` also makes the server fence the errors it returns, except the server's own words (a `fence.Refuse` refusal, a fence marshal error, a bare protocol error), so upstream text in an error reaches the client as data;
+- `Install` also makes the server fence the errors it returns, except the server's own words (a `fence.Refuse` or `fence.RefuseWith` refusal, whose reason is unfenced and whose detail is fenced, a fence marshal error, a bare protocol error), so upstream text in an error reaches the client as data;
 - `Use` adds a call hook that runs around every call to an exposed tool, inside the seal and the fence, with the tool's name and class.
 
 ## Flow: collect, validate, install
@@ -64,7 +64,7 @@ go-sdk sends the text of whatever error a handler returns, and an upstream error
 What a client sees, for every request method on a server `Install` saw, including a resource added to it some other way:
 
 - an error a handler returns, and an error go-sdk writes for a tool call (a bad argument, for one), is fenced text;
-- an error built with `fence.Refuse`, and a marshal error from the fence itself, is that error's own text, unfenced, because it names no upstream data;
+- an error built with `fence.Refuse`, and a marshal error from the fence itself, is that error's own text, unfenced, because it names no upstream data; an error built with `fence.RefuseWith` is its reason, unfenced, followed by its detail, which is fenced;
 - a bare `*jsonrpc.Error` passes unchanged, which is how go-sdk's own protocol errors (an unknown tool, a resource that does not exist) and the seal's refusal reach the client. A `*jsonrpc.Error` inside a wrapper is not trusted: go-sdk's client wraps an upstream server's protocol error that way, so its text is fenced. A handler must not return a bare `*jsonrpc.Error` built from upstream text.
 
 Successful resource contents and prompt messages are the handler's to fence, like a tool result. A handler classifies its errors: an error reply from the upstream API goes to the client as fenced text, and anything else (a transport failure, whose text can hold a URL with a key) is logged and answered with `fence.Refuse` and a message the handler wrote. Which errors are safe to return, and why, is in `docs/design/fence.md`.
@@ -201,7 +201,7 @@ One `sync.RWMutex` guards the registry: the write lock for the whole of `AddTool
 5. One registrar serves many servers, concurrently, each with the same exposed set.
 6. New classes never change what an existing `Access` level enables.
 7. On a server `Install` was called for, `tools/list` shows only the names `Exposed()` returns and `tools/call` for any other name gets the SDK's unknown-tool error, whatever put the tool on the server, and a call hook cannot pass a call on to such a name.
-8. On a server `Install` was called for, every error the server returns, including an error a call hook returns, is fenced text unless it is a `fence.Refuse` error, a fence marshal error or a bare `*jsonrpc.Error`.
+8. On a server `Install` was called for, every error the server returns, including an error a call hook returns, is fenced text unless it is a `fence.Refuse` or `fence.RefuseWith` error (whose detail is fenced), a fence marshal error or a bare `*jsonrpc.Error`.
 9. `ClassOf`, `Tools` and `SchemaCache` answer the same under every policy, because registration does not depend on it. `Tools` returns the checked copy of each tool, in new values on every call.
 10. On a server `Install` was called for, every `tools/call` for an exposed name runs each hook exactly once, in `Use` order, however many times `Install` ran on that server and whatever the order of `Use` and `AddTool` (unless a hook passes `next` a context without its values, see Limits), and the hook sees the same outcome as on a server installed once; no call for another name reaches a hook.
 
