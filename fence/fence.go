@@ -290,7 +290,7 @@ func (f *Fence) result(v any, isError bool) (*mcp.CallToolResult, error) {
 		return nil, err
 	}
 	return &mcp.CallToolResult{
-		Content: []mcp.Content{&mcp.TextContent{Text: out}},
+		Content: textContents([]string{out}),
 		IsError: isError,
 	}, nil
 }

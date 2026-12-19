@@ -209,8 +209,8 @@ func (f *Fence) refusalTexts(e *RefusalError, err error) (texts []string, kept e
 // refusal detail (see ownTexts). The texts are the own texts of a refusal or
 // marshal error found in err, and the fenced Error text otherwise.
 func (f *Fence) clientText(err error) (texts []string, kept error) {
-	if own, kept := f.ownTexts(err); own != nil {
-		return own, kept
+	if own, recorded := f.ownTexts(err); own != nil {
+		return own, recorded
 	}
 	s, ok := errorString(err)
 	if !ok {

@@ -239,7 +239,8 @@ func checkFitString(tb testing.TB, f *fence.Fence, limit, budget int, s string) 
 		return
 	}
 	b := len(s) - cutBytes
-	if cutBytes < 0 || b < 0 || !isUnitStart(s, b) {
+	starts := unitStarts(s)
+	if cutBytes < 0 || b < 0 || !slices.Contains(starts, b) {
 		tb.Fatalf("cutBytes %d leaves %d bytes of %q, not a unit boundary", cutBytes, b, s)
 	}
 	if want := roundTrip(tb, s[:b]) + fence.CutMarker; got != want {
@@ -248,7 +249,7 @@ func checkFitString(tb testing.TB, f *fence.Fence, limit, budget int, s string) 
 	if seen, ok := c.seen[s[:b]+fence.CutMarker]; !ok || seen != cutBytes {
 		tb.Fatalf("build saw cutBytes %d for the kept candidate, FitString returned %d", seen, cutBytes)
 	}
-	next := nextUnitStart(s, b)
+	next := nextUnitStart(starts, b)
 	candidate := s
 	if next < len(s) {
 		candidate = s[:next] + fence.CutMarker
@@ -258,22 +259,11 @@ func checkFitString(tb testing.TB, f *fence.Fence, limit, budget int, s string) 
 	}
 }
 
-func isUnitStart(s string, i int) bool {
-	for _, start := range unitStarts(s) {
-		if start == i {
-			return true
-		}
-	}
-	return false
-}
-
-func nextUnitStart(s string, i int) int {
-	for _, start := range unitStarts(s) {
-		if start > i {
-			return start
-		}
-	}
-	return len(s)
+// nextUnitStart returns the first of starts after i, or the last one (the
+// length of the string) when none is.
+func nextUnitStart(starts []int, i int) int {
+	n, _ := slices.BinarySearch(starts, i+1)
+	return starts[min(n, len(starts)-1)]
 }
 
 func TestFitString(t *testing.T) {
