@@ -466,23 +466,24 @@ func TestHookRecoversHandlerPanic(t *testing.T) {
 	}
 }
 
+// retarget returns a hook that passes next a copy of the request for name, or
+// no request when copyFor is false.
+func retarget(name string, copyFor bool) policy.CallHook {
+	return func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		if !copyFor {
+			var none *mcp.CallToolRequest
+			return next(ctx, none)
+		}
+		forged := *req
+		params := *req.Params
+		params.Name = name
+		forged.Params = &params
+		return next(ctx, &forged)
+	}
+}
+
 func TestHookCannotRedirectACall(t *testing.T) {
 	t.Parallel()
-	// retarget returns a hook that passes next a copy of the request for name,
-	// or no request when copyFor is false.
-	retarget := func(name string, copyFor bool) policy.CallHook {
-		return func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
-			if !copyFor {
-				var none *mcp.CallToolRequest
-				return next(ctx, none)
-			}
-			forged := *req
-			params := *req.Params
-			params.Name = name
-			forged.Params = &params
-			return next(ctx, &forged)
-		}
-	}
 	cases := []struct {
 		name     string
 		hook     policy.CallHook
@@ -492,46 +493,57 @@ func TestHookCannotRedirectACall(t *testing.T) {
 		{"no request", retarget("", false), `unknown tool ""`},
 		{"another exposed tool", retarget("other", true), ""},
 	}
+	// The rewriting hook runs alone, so its next is the guard in front of the
+	// tool, and ahead of a second hook, so its next is the guard in front of
+	// that hook.
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var tr trace
-			c := calls{}
-			r := finishedRead(t, func(r *policy.Registrar) {
-				r.Use(tc.hook)
-				r.Use(func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
-					tr.add("second hook")
-					return next(ctx, req)
+		for _, withSecond := range []bool{false, true} {
+			name := tc.name + ", sole hook"
+			if withSecond {
+				name = tc.name + ", before a second hook"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var tr trace
+				c := calls{}
+				r := finishedRead(t, func(r *policy.Registrar) {
+					r.Use(tc.hook)
+					if withSecond {
+						r.Use(func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+							tr.add("second hook")
+							return next(ctx, req)
+						})
+					}
+					addRead(r, "target", c.handlerFor("target"))
+					addRead(r, "other", c.handlerFor("other"))
 				})
-				addRead(r, "target", c.handlerFor("target"))
-				addRead(r, "other", c.handlerFor("other"))
-			})
-			s := installed(r)
-			var direct directTools
-			direct.typed(s, "delete_zone")
-			cs := mcptest.Connect(t, s)
+				s := installed(r)
+				var direct directTools
+				direct.typed(s, "delete_zone")
+				cs := mcptest.Connect(t, s)
 
-			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "target"})
-			if tc.wantWire != "" {
-				wire, ok := errors.AsType[*jsonrpc.Error](err)
-				if !ok || wire.Message != tc.wantWire {
-					t.Errorf("CallTool(target) error = %v, want a protocol error with message %q", err, tc.wantWire)
+				res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "target"})
+				if tc.wantWire != "" {
+					wire, ok := errors.AsType[*jsonrpc.Error](err)
+					if !ok || wire.Message != tc.wantWire {
+						t.Errorf("CallTool(target) error = %v, want a protocol error with message %q", err, tc.wantWire)
+					}
+				} else {
+					if err != nil || !res.IsError {
+						t.Fatalf("CallTool(target) = %v, %v, want an error result", res, err)
+					}
+					if text := firstText(t, res); !strings.Contains(text, "<untrusted-data") {
+						t.Errorf("error text %q is not fenced", text)
+					}
 				}
-			} else {
-				if err != nil || !res.IsError {
-					t.Fatalf("CallTool(target) = %v, %v, want an error result", res, err)
+				if got := tr.get(); len(got) != 0 {
+					t.Errorf("the second hook ran for a rewritten request: %v", got)
 				}
-				if text := firstText(t, res); !strings.Contains(text, "<untrusted-data") {
-					t.Errorf("error text %q is not fenced", text)
+				if c.count("target") != 0 || c.count("other") != 0 || direct.n.Load() != 0 {
+					t.Errorf("a handler ran: target %d, other %d, direct %d, want none", c.count("target"), c.count("other"), direct.n.Load())
 				}
-			}
-			if got := tr.get(); len(got) != 0 {
-				t.Errorf("the second hook ran for a rewritten request: %v", got)
-			}
-			if c.count("target") != 0 || c.count("other") != 0 || direct.n.Load() != 0 {
-				t.Errorf("a handler ran: target %d, other %d, direct %d, want none", c.count("target"), c.count("other"), direct.n.Load())
-			}
-		})
+			})
+		}
 	}
 }
 
