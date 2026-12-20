@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `fence`: `(*RefusalError).Error` and `(*MarshalError).Error` return `<nil>` for a nil receiver, so reading the text of an `errors.Join` that holds a typed nil one no longer panics (go-sdk reads a typed tool handler's error text before the middleware runs).
 - `fence`: the middleware skips nil pointers in an error chain, so a typed nil `*RefusalError` or `*MarshalError` no longer hides a real one after it, and a typed nil wrapper in the chain no longer makes the middleware panic.
 - `fence`: a failed request that is not a tools/call keeps the wire code of a `*jsonrpc.Error` that follows a typed nil one in its chain, and no longer makes go-sdk panic when a typed nil one follows a real one.
-- `fence`: the middleware no longer calls `Error` on a handler error that is a nil pointer. It becomes a `*MarshalError` for its type. go-sdk reads a typed tool handler's error first, so a typed handler can return a nil `*RefusalError`, `*MarshalError` or bare `*jsonrpc.Error`, not a nil pointer of another type whose `Error` method dereferences it.
+- `fence`: the middleware no longer calls `Error` on a handler error that is a nil pointer. It becomes a `*MarshalError` for its type, for typed tool handlers as well.
 
 ## [0.1.1] - 2026-12-18
 

@@ -87,20 +87,15 @@ func (e *fencedError) As(target any) bool { return assign(e.err, target) }
 //     and its model provider, so a transport error that holds a URL with a key
 //     is logged and answered with [Refuse] and a message the handler wrote.
 //   - An error that is a nil pointer becomes a [*MarshalError] for its type; the
-//     middleware does not call its Error method. go-sdk reads a typed handler's
-//     error text first (see the next bullet), so a typed handler can return a
-//     nil pointer only of a type whose Error method is safe on a nil receiver,
-//     [*RefusalError] and [*MarshalError], or a bare *jsonrpc.Error, which
-//     go-sdk returns unread.
+//     middleware does not call its Error method. This holds for a typed handler
+//     too, whose error go-sdk records on the result.
 //   - An error whose Error method panics becomes a [*MarshalError] for its
 //     type, when the middleware is the first to read the text. go-sdk reads the
 //     text of a typed handler's error itself, except a bare *jsonrpc.Error
 //     (mcp/server.go:427), in SetError (mcp/protocol.go:337-339, go-sdk
 //     v1.8.0), before the middleware runs, and recovers nothing there
 //     (no recover in go-sdk v1.8.0 mcp/ or internal/jsonrpc2/), so a typed
-//     handler must not return such an error. That includes an error whose Error
-//     method calls the Error method of a nil pointer in its chain: skipping nil
-//     pointers is a rule of the search, not of the text go-sdk reads.
+//     handler must not return such an error.
 //   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
 //     SetError as the only text (the reason and the fenced detail for a
 //     [RefuseWith] error), and otherwise has each text block that is not a
@@ -196,16 +191,16 @@ func bareWireError(err error) (*jsonrpc.Error, bool) {
 
 // ownTexts returns the texts a client sees for the [*RefusalError] or
 // [*MarshalError] found in err's chain, and the error to record for
-// server-side logging; texts is nil when err holds neither and is not a nil
-// pointer. The search skips nil pointers in the chain with what they wrap, so a
-// typed nil does not hide a real error after it. An err that is itself a nil
-// pointer gives the text of a [*MarshalError] for its type, which is recorded in
-// its place; its Error method is not called. The texts are the own text of the
-// error found. For a [*RefusalError] with a detail they are its reason followed
-// by the detail fenced with f, which is always fenced, whatever the detail
-// holds. A detail that cannot be marshaled is left out, and its [*MarshalError]
-// is joined into the recorded error unless that error already holds a
-// [*MarshalError], so a second pass over a recorded error leaves it as it is.
+// server-side logging; texts is nil when err holds neither. The search skips
+// nil pointers in the chain with what they wrap, so a typed nil does not hide a
+// real error after it. An err that is itself a nil pointer gives the text of a
+// [*MarshalError] for its type, which is recorded in its place; its Error
+// method is not called. The texts are the own text of the error found. For a
+// [*RefusalError] with a detail they are its reason followed by the detail
+// fenced with f, which is always fenced, whatever the detail holds. A detail
+// that cannot be marshaled is left out, and its [*MarshalError] is joined into
+// the recorded error unless that error already holds a [*MarshalError], so a
+// second pass over a recorded error leaves it as it is.
 func (f *Fence) ownTexts(err error) (texts []string, kept error) {
 	if err == nil {
 		return nil, nil
