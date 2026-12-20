@@ -14,11 +14,11 @@ The project is pre-release. Packages and release targets are listed below; the f
 | `policy` | Tool classes, annotation presets, and a registrar that exposes only the tools a policy allows | v0.1.0 |
 | `fence` | One untrusted-data fence for tool and resource output | v0.1.0 |
 | `mcptest` | In-memory client session helper, tool-quality checks and a golden file of the tool surface | v0.1.0 |
-| `serve` | stdio, streamable HTTP and unix socket runners | v0.2.0 |
-| `envconfig` | Environment values, `_FILE` secrets, bools, durations and lists | v0.2.0 |
-| `redact` | Secret and address redaction for logs | v0.3.0 |
-| `doctor` | Probe runner and generic network probes | v0.3.0 |
-| `httpretry` | Retrying, rate-limited `http.RoundTripper` | v0.4.0 |
+| `serve` | stdio, streamable HTTP and unix socket runners | v0.3.0 |
+| `envconfig` | Environment values, `_FILE` secrets, bools, durations and lists | v0.3.0 |
+| `redact` | Secret and address redaction for logs | v0.4.0 |
+| `doctor` | Probe runner and generic network probes | v0.4.0 |
+| `httpretry` | Retrying, rate-limited `http.RoundTripper` | v0.5.0 |
 
 ## Usage
 

@@ -39,9 +39,10 @@ Not shared: tool definitions, domain-specific object scopes (spaces, zones, host
 ## Releases
 
 - v0.1.0: `policy`, `fence`, `mcptest`.
-- v0.2.0: `serve`, `envconfig`; `policy` gains opt-in per-class confirmation for exposed destructive tools (MCP elicitation where the client supports it, otherwise a required confirm argument).
-- v0.3.0: `redact`, `doctor`; `fence` gains an additive transform method (`WithTransform` or similar), so `redact` plugs into the fence without an API break.
-- v0.4.0: `httpretry`.
+- v0.2.0: `policy` call hooks and two more annotation presets; `fence.RefuseWith`, `Fit`, `FitString` and `Inspectable`; `mcptest.AssertGolden` and a schema walk over every subschema keyword; go-sdk v1.9.1 required.
+- v0.3.0: `serve`, `envconfig`; `policy` gains opt-in per-class confirmation for exposed destructive tools (MCP elicitation where the client supports it, otherwise a required confirm argument).
+- v0.4.0: `redact`, `doctor`; `fence` gains an additive transform method (`WithTransform` or similar), so `redact` plugs into the fence without an API break.
+- v0.5.0: `httpretry`.
 
 Each package gets a short design note, reviewed before its code is written. It starts from the best existing implementation among the servers above: for `policy`, centreon-mcp-go's single registration choke point, combined with panos-mcp-go's registration-time hiding and the access-scope designs in solidserver-mcp#79 and centreon-mcp-go#136; for `fence`, solidserver-mcp's fence, taking centreon-mcp-go's choice to emit no `structuredContent`; and for `serve` and `httpretry`, solidserver-mcp's unix transport and retry transport.
 
@@ -49,7 +50,7 @@ Each package gets a short design note, reviewed before its code is written. It s
 
 - Every consumer migrates in its own dedicated pull request.
 - solidserver-mcp pilots each release first. Its access-scopes issue (tphakala/solidserver-mcp#79) drives v0.1.0.
-- The other servers (centreon-mcp-go, panos-mcp-go, agy-mcp, jev-mcp) each migrate in one pull request once v0.3.0 has settled the API, plus a small one for `httpretry` where it applies.
+- The other servers (centreon-mcp-go, panos-mcp-go, agy-mcp, jev-mcp) each migrate in one pull request once v0.4.0 has settled the API, plus a small one for `httpretry` where it applies.
 - Adopting `fence` changes the text a model sees from that server, errors included. Each migration pull request says so in its description and the server's release notes, and, for servers that emitted `structuredContent`, that fenced tools no longer do.
 
 ## Verification
