@@ -227,12 +227,9 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 	}
 }
 
-// inspectErrors returns h with its error passed through [fence.Inspectable].
-// go-sdk's typed wrapper reads the text of a handler's error in SetError before
-// any middleware runs (go-sdk v1.9.1 mcp/server.go:450-455,
-// mcp/protocol.go:409-412), and an error that holds a nil pointer, such as an
-// errors.Join with a nil *jsonrpc.Error, can panic there. The wrapper holds no
-// state, so every server Install adds the tool to shares it.
+// inspectErrors returns h with its error passed through [fence.Inspectable];
+// see [AddTool] for why. The wrapper holds no state, so every server Install
+// adds the tool to shares it.
 func inspectErrors[In, Out any](h mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		res, out, err := h(ctx, req, in)

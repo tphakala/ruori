@@ -30,12 +30,13 @@ const (
 // fencedError is the error [Fence.Middleware] returns for a failed request that
 // is not a tools/call. Its text is what the client sees. Under errors.Is and
 // errors.As it matches what the inspected handler error matches (see
-// [Inspectable]), skipping nil pointers in its chain (see chain), so go-sdk takes the wire code from the first
-// non-nil *jsonrpc.Error and outer middleware still sees the chain. It has no
-// Unwrap method: go-sdk walks the returned error with errors.Is and errors.As
-// (go-sdk v1.9.1 internal/jsonrpc2/conn.go:724, messages.go:145-155), and
-// *jsonrpc.Error's Is and Error dereference their receiver
-// (go-sdk v1.9.1 internal/jsonrpc2/wire.go:85-95), so a plain Unwrap would let go-sdk reach a
+// [Inspectable]), skipping nil pointers in its chain (see chain), so go-sdk
+// takes the wire code from the first non-nil *jsonrpc.Error and outer
+// middleware still sees the chain. It has no Unwrap method: go-sdk walks the
+// returned error with errors.Is and errors.As (go-sdk v1.9.1
+// internal/jsonrpc2/conn.go:724, messages.go:145-155), and *jsonrpc.Error's Is
+// and Error dereference their receiver (go-sdk v1.9.1
+// internal/jsonrpc2/wire.go:85-95), so a plain Unwrap would let go-sdk reach a
 // nil one.
 type fencedError struct {
 	tree
@@ -93,8 +94,9 @@ func (e *fencedError) Error() string { return e.text }
 //     [RefuseWith] error), and otherwise has each text block that is not a
 //     fence made by this package fenced, a block over f's body limit included.
 //     Other content types are left as they are. When the recorded error holds a
-//     nil pointer, the content is replaced as for a returned error: the client
-//     text comes from [Inspectable] of it, whatever content the result has.
+//     nil pointer, the whole content is replaced as for a returned error: the
+//     client text comes from [Inspectable] of it, and the handler's own
+//     content, text and other blocks alike, is dropped.
 //   - A result with a fenced text block loses its structuredContent and the
 //     unfenced text block the SDK adds as a copy of it, so the data reaches the
 //     client once. An error result with no fenced block keeps the copy as text,
@@ -233,9 +235,11 @@ func (f *Fence) refusalTexts(e *RefusalError, err error) (texts []string, kept e
 // texts of a refusal or marshal error found in err, and the fenced Error text
 // otherwise.
 func (f *Fence) clientText(err error) (texts []string, kept error) {
-	if r := replacement(err); r != nil {
-		err = r
-	}
+	return f.inspectedText(Inspectable(err))
+}
+
+// inspectedText is clientText for an err that is already inspected.
+func (f *Fence) inspectedText(err error) (texts []string, kept error) {
 	if own, recorded := f.ownTexts(err); own != nil {
 		return own, recorded
 	}
@@ -277,7 +281,7 @@ func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 		// refusal replaces the content. For a typed handler that content is the
 		// error's own text, which reads the wrappers above the nil pointer
 		// (go-sdk v1.9.1 mcp/protocol.go:409-412).
-		texts, kept := f.clientText(r)
+		texts, kept := f.inspectedText(r)
 		out.Content = textContents(texts)
 		out.SetError(kept)
 		return &out

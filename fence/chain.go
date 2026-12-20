@@ -60,7 +60,8 @@ func isNilTarget(dst reflect.Value) bool {
 // assign sets *target to the first error in err's chain that target can hold,
 // or that an As method sets it to, as errors.As does, and reports whether it
 // found one. An As method that sets a nil pointer, a nil interface or an
-// interface that holds a nil pointer does not count. As for errors.As, target must be a non-nil pointer.
+// interface that holds a nil pointer does not count. As for errors.As, target
+// must be a non-nil pointer.
 func assign(err error, target any) bool {
 	dst := reflect.ValueOf(target).Elem()
 	for e := range chain(err) {

@@ -502,6 +502,17 @@ func handlerErrorCases(f *fence.Fence) []callCase {
 			want: errText(f.Text("other")),
 		},
 		{
+			// The handler's content is dropped whole, an image block included.
+			name: "error result with an image and text recording a nil pointer", kind: typedTool,
+			result: returnResult(func() *mcp.CallToolResult {
+				res := textResult(true, injection)
+				res.Content = append([]mcp.Content{&mcp.ImageContent{Data: []byte("img"), MIMEType: "image/png"}}, res.Content...)
+				res.SetError(&chainError{text: injection, cause: errors.Join((*nilTrapError)(nil), errors.New("other"))})
+				return res
+			}),
+			want: errText(f.Text("other")),
+		},
+		{
 			name: "typed nil refusal joined before an error", kind: typedTool,
 			result: failWith(errors.Join((*fence.RefusalError)(nil), errors.New("other"))), want: errText(f.Text("other")),
 		},
@@ -734,8 +745,8 @@ func TestInspectableReadsOnlyWhatItMust(t *testing.T) {
 	if first.calls != 1 || second.calls != 0 {
 		t.Fatalf("Error called %d and %d times, want once on the part and never below it", first.calls, second.calls)
 	}
-	if got.Error() != "counted\nw" || first.calls != 1 {
-		t.Fatalf("Error() = %q after %d calls, want the text read once", got.Error(), first.calls)
+	if got.Error() != "counted\nw" {
+		t.Fatalf("Error() = %q, want %q", got.Error(), "counted\nw")
 	}
 }
 

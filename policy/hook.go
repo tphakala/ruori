@@ -36,13 +36,13 @@ type CallInfo struct {
 // result whose GetError returns it (a fence.Refuse error included), or
 // [fence.Inspectable] of it when it holds a nil pointer, with its text not yet
 // fenced; an error a handler records on a result it returns with SetError
-// arrives as the handler set it; an error from a handler added with [mcp.Server.AddTool]
-// arrives as err with no result (go-sdk v1.9.1 mcp/server.go:1074-1088); an
-// argument a typed handler's SDK wrapper rejects arrives as an error result,
-// and the handler did not run. The error is non-nil for a bare non-nil
-// *jsonrpc.Error from the handler or the SDK (a nil one arrives as an error
-// result recording a [*fence.MarshalError]), and for a failure the SDK returns as an error, such as an
-// output that does not match the tool's output schema. A success result is the
+// arrives as the handler set it; an error from a handler added with
+// [mcp.Server.AddTool] arrives as err with no result (go-sdk v1.9.1
+// mcp/server.go:1074-1088); an argument a typed handler's SDK wrapper rejects
+// arrives as an error result, and the handler did not run. The error is
+// non-nil for a bare non-nil *jsonrpc.Error from the handler or the SDK (a nil
+// one arrives as an error result recording a [*fence.MarshalError]), and for a
+// failure the SDK returns as an error, such as an output that does not match the tool's output schema. A success result is the
 // one the SDK built, with structuredContent and its JSON text copy when the
 // tool has an output type. The result is never nil when the error is nil.
 //

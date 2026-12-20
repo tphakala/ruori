@@ -89,9 +89,9 @@ func (*MarshalError) Is(target error) bool { return target == ErrMarshal }
 // policy.AddTool applies Inspectable to the error of every typed tool handler,
 // and [Fence.Middleware] to every error it reads or records. A typed tool
 // handler added with mcp.AddTool outside the registrar should return
-// Inspectable(err) as its error: go-sdk reads the error text in
-// SetError (go-sdk v1.9.1 mcp/server.go:455, mcp/protocol.go:409-412), before
-// any middleware runs, and recovers nothing there.
+// Inspectable(err) as its error: go-sdk reads the error text in SetError
+// (go-sdk v1.9.1 mcp/server.go:455, mcp/protocol.go:409-412), before any
+// middleware runs, and recovers nothing there.
 func Inspectable(err error) error {
 	if r := replacement(err); r != nil {
 		return r
@@ -105,15 +105,12 @@ func Inspectable(err error) error {
 // comparing error values with == panics when the dynamic type is not
 // comparable.
 func replacement(err error) error {
-	if err == nil {
-		return nil
-	}
-	if isNilPointer(err) {
-		return &MarshalError{Type: fmt.Sprintf("%T", err)}
-	}
 	hasNil, parts := nilFreeParts(err)
-	if !hasNil {
+	switch {
+	case !hasNil:
 		return nil
+	case isNilPointer(err):
+		return &MarshalError{Type: fmt.Sprintf("%T", err)}
 	}
 	text, read := readParts(parts)
 	ie := &inspectableError{tree: tree{err}, text: text}
