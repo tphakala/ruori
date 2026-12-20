@@ -646,13 +646,17 @@ type fieldError struct{ msg string }
 
 func (e *fieldError) Error() string { return e.msg }
 
-// panicError is an error value whose Error method dereferences a nil pointer.
-type panicError struct {
-	payload string
-	inner   *fieldError
-}
+// panicError is an error value whose Error method panics, as one with a nil
+// field behind it would. The panic value is the payload, so a test that checks
+// the payload stays out of the client's view also covers the panic value. It
+// calls panic rather than dereferencing a nil pointer: on Windows a nil
+// dereference is an OS exception delivered on the goroutine's own stack, and
+// the runtime throws a fatal error, which recover cannot catch, when that
+// exception lands below the bottom of the stack (runtime/signal_windows.go:137-142,
+// Go 1.27.5).
+type panicError struct{ payload string }
 
-func (e panicError) Error() string { return e.inner.msg }
+func (e panicError) Error() string { panic(e.payload) }
 
 // jsonError is an error that marshals itself.
 type jsonError struct{}
