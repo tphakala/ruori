@@ -35,7 +35,7 @@ type CallInfo struct {
 // What next returns: an error a typed handler returns arrives as an error
 // result whose GetError returns it (a fence.Refuse error included), with its
 // text not yet fenced; an error from a handler added with [mcp.Server.AddTool]
-// arrives as err with no result (go-sdk v1.8.0 mcp/server.go:1013-1025); an
+// arrives as err with no result (go-sdk v1.9.1 mcp/server.go:1074-1088); an
 // argument a typed handler's SDK wrapper rejects arrives as an error result,
 // and the handler did not run. The error is non-nil for a bare
 // *jsonrpc.Error from the handler or the SDK, and for a failure the SDK returns as an error, such as an
@@ -60,12 +60,13 @@ type CallInfo struct {
 // that error: a copy of a refused result keeps only the refusal's text. To
 // replace an error result's text, build a new result or return an error.
 //
-// A result with InputRequests set asks the client for input (multi round-trip);
-// leave it unchanged. When the client supports multi round-trip, the call that
-// asks and the retry that answers are two calls to the hooks; otherwise the
-// SDK answers the input request inside the hooks and they see one call (the
-// SDK adds its multi round-trip middleware in [mcp.NewServer], before any
-// middleware Install adds: go-sdk v1.8.0 mcp/server.go:273).
+// A result with InputRequests or RequestState set asks the client for input
+// (multi round-trip); leave it unchanged. When the client supports multi
+// round-trip, the call that asks and the retry that answers are two calls to
+// the hooks; otherwise the SDK answers the input request inside the hooks and
+// they see one call (the SDK adds its multi round-trip middleware in
+// [mcp.NewServer], before any middleware Install adds, and middleware added
+// later wraps the earlier: go-sdk v1.9.1 mcp/server.go:293, mcp/shared.go:130-133).
 //
 // A hook can recover a handler's panic: the handler runs on the hook's
 // goroutine. Nothing else on the path recovers it.
@@ -158,9 +159,9 @@ func guard(exposed map[string]Class, info CallInfo, next mcp.ToolHandler) mcp.To
 // innermost returns the handler at the end of the hook chain: the rest of the
 // server's middleware and the tool. A result of another type is an error, so
 // a hook never sees one, and a nil result without an error becomes an empty
-// result. go-sdk v1.8.0 leaves the nil result of a raw tool handler as it is
-// (mcp/server.go:1013-1025) and v1.9.1 does not (mcp/server.go:1074-1078), and
-// a raw handler can sit under an exposed name.
+// result. go-sdk replaces the nil result of a tool that returns no error
+// with an empty one (go-sdk v1.9.1 mcp/server.go:1075-1077), but middleware
+// between the hooks and the tool can still return nil.
 func innermost(next mcp.MethodHandler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := next(ctx, methodCallTool, req)
@@ -180,14 +181,16 @@ func innermost(next mcp.MethodHandler) mcp.ToolHandler {
 // hookOutcome turns what the hooks returned into what the fence middleware
 // sees: an error with no result is a nil result interface, not a typed nil, a
 // nil result is an empty one, and a result with nil Content, which would
-// marshal as null, gets an empty list unless it asks for input.
+// marshal as null, gets an empty list unless it asks for input, which go-sdk
+// decides by InputRequests or RequestState being set (go-sdk v1.9.1
+// mcp/mrtr.go:43-45).
 func hookOutcome(res *mcp.CallToolResult, err error) (mcp.Result, error) {
 	switch {
 	case res == nil && err != nil:
 		return nil, err
 	case res == nil:
 		return emptyResult(), nil
-	case err == nil && res.Content == nil && res.InputRequests == nil:
+	case err == nil && res.Content == nil && res.InputRequests == nil && res.RequestState == "":
 		out := *res
 		out.Content = []mcp.Content{}
 		return &out, nil
