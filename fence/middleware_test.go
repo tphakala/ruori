@@ -60,6 +60,15 @@ func (timeoutError) Error() string { return "timed out" }
 
 func (timeoutError) Timeout() bool { return true }
 
+// aliasError matches errAliased through an Is method, not by equality.
+type aliasError struct{}
+
+func (aliasError) Error() string { return "alias" }
+
+func (aliasError) Is(target error) bool { return target == errAliased }
+
+var errAliased = errors.New("aliased")
+
 type timeouter interface {
 	error
 	Timeout() bool
@@ -647,18 +656,32 @@ func TestErrorTextOfNilReceiver(t *testing.T) {
 // first pass made it.
 func TestMiddlewareJoinsDetailFailureOnce(t *testing.T) {
 	f := fence.MustNew("svc", "")
-	for _, kind := range []toolKind{typedTool, rawTool} {
-		s := newServer(f, 2)
-		rec := &errorRecorder{}
-		s.AddReceivingMiddleware(rec.middleware)
-		addTool(s, kind, failWith(fence.RefuseWith(refusalReason, failingDetail())))
-		_ = callOutcome(t, connect(t, s), nil)
-		_, got := rec.seen("tools/call")
-		if !errors.Is(got, fence.ErrMarshal) {
-			t.Fatalf("kind %d: GetError() = %v, want a match for ErrMarshal", kind, got)
-		}
-		if n := strings.Count(got.Error(), "fence: cannot marshal"); n != 1 {
-			t.Fatalf("kind %d: GetError() = %q holds %d marshal errors, want 1", kind, got, n)
+	refusal := func() error { return fence.RefuseWith(refusalReason, failingDetail()) }
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"refusal", refusal()},
+		// A typed nil MarshalError in the chain is not the marshal error of the
+		// detail, so the detail's still has to be joined.
+		{"refusal after a typed nil MarshalError", errors.Join((*fence.MarshalError)(nil), refusal())},
+	}
+	for _, tt := range tests {
+		for _, kind := range []toolKind{typedTool, rawTool} {
+			t.Run(fmt.Sprintf("%s kind %d", tt.name, kind), func(t *testing.T) {
+				s := newServer(f, 2)
+				rec := &errorRecorder{}
+				s.AddReceivingMiddleware(rec.middleware)
+				addTool(s, kind, failWith(tt.err))
+				_ = callOutcome(t, connect(t, s), nil)
+				_, got := rec.seen("tools/call")
+				if !errors.Is(got, fence.ErrMarshal) {
+					t.Fatalf("GetError() = %v, want a match for ErrMarshal", got)
+				}
+				if n := strings.Count(got.Error(), "fence: cannot marshal"); n != 1 {
+					t.Fatalf("GetError() = %q holds %d marshal errors, want 1", got, n)
+				}
+			})
 		}
 	}
 }
@@ -962,7 +985,7 @@ func TestMiddlewareKeepsOtherMethodErrorForOuterMiddleware(t *testing.T) {
 func TestMiddlewareOtherMethodErrorMatchesHandlerChain(t *testing.T) {
 	f := fence.MustNew("svc", "")
 	handlerErr := &multiError{text: injection, causes: []error{
-		(*jsonrpc.Error)(nil), fmt.Errorf("upstream: %w", errUpstream), timeoutError{},
+		(*jsonrpc.Error)(nil), fmt.Errorf("upstream: %w", errUpstream), timeoutError{}, aliasError{},
 	}}
 	for _, mc := range methodCalls() {
 		t.Run(mc.name, func(t *testing.T) {
@@ -974,6 +997,9 @@ func TestMiddlewareOtherMethodErrorMatchesHandlerChain(t *testing.T) {
 			got, _ := rec.seen(mc.name)
 			if !errors.Is(got, errUpstream) {
 				t.Errorf("errors.Is(%T, errUpstream) = false", got)
+			}
+			if !errors.Is(got, errAliased) {
+				t.Errorf("errors.Is(%T, errAliased) = false", got)
 			}
 			if _, ok := errors.AsType[timeouter](got); !ok {
 				t.Errorf("errors.AsType[timeouter](%T) found nothing", got)
