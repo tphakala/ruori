@@ -206,8 +206,7 @@ func (f *Fence) ownTexts(err error) (texts []string, kept error) {
 		return nil, nil
 	}
 	if isNilPointer(err) {
-		me := &MarshalError{Type: fmt.Sprintf("%T", err), err: err}
-		return []string{me.Error()}, me
+		return unreadable(err)
 	}
 	if e, ok := find[*RefusalError](err); ok {
 		return f.refusalTexts(e, err)
@@ -245,10 +244,16 @@ func (f *Fence) clientText(err error) (texts []string, kept error) {
 	}
 	s, ok := errorString(err)
 	if !ok {
-		me := &MarshalError{Type: fmt.Sprintf("%T", err), err: err}
-		return []string{me.Error()}, me
+		return unreadable(err)
 	}
 	return []string{f.Text(s)}, err
+}
+
+// unreadable returns the text of a [*MarshalError] for the type of err, whose
+// text cannot be read, and that error as the one to record.
+func unreadable(err error) (texts []string, kept error) {
+	me := &MarshalError{Type: fmt.Sprintf("%T", err), err: err}
+	return []string{me.Error()}, me
 }
 
 // textContents returns one text block per text.
