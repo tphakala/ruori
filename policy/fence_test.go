@@ -274,6 +274,25 @@ func TestInstallFencesErrorsHoldingNilPointers(t *testing.T) {
 	}
 }
 
+// hookView is what a call hook found out about the error of a result.
+type hookView struct {
+	matched bool // errors.Is matched the row's error
+	inChain bool // errors.Is matched an error in no chain
+	trap    bool // errors.AsType found a *nilTrapError
+	marshal bool // errors.AsType found a *fence.MarshalError
+}
+
+// viewHookError reads err the way a hook may, with errors.Is and errors.AsType.
+func viewHookError(err, is error) hookView {
+	v := hookView{inChain: errors.Is(err, errNotInChain)}
+	if is != nil {
+		v.matched = errors.Is(err, is)
+	}
+	_, v.trap = errors.AsType[*nilTrapError](err)
+	_, v.marshal = errors.AsType[*fence.MarshalError](err)
+	return v
+}
+
 // A call hook reads the error of a typed handler's result: it must be able to
 // call errors.Is and errors.As on it. go-sdk reads a wrapper's safe Error text
 // without trouble, so only the wrap in AddTool keeps a hook from reaching the
@@ -288,6 +307,7 @@ func TestCallHookInspectsErrorsHoldingNilPointers(t *testing.T) {
 		// is is an error the error the hook sees must match, or nil.
 		is error
 	}{
+		{"nil_bare", (*nilTrapError)(nil), nil},
 		{"wrapped_nil", &wrapError{text: "ok", cause: (*nilTrapError)(nil)}, nil},
 		{"joined_sentinel", errors.Join((*nilTrapError)(nil), errSentinel), errSentinel},
 		{"wrapped_joined_sentinel", &wrapError{text: "ok", cause: errors.Join((*nilTrapError)(nil), errSentinel)}, errSentinel},
@@ -298,28 +318,20 @@ func TestCallHookInspectsErrorsHoldingNilPointers(t *testing.T) {
 				return nil, nil, tt.err
 			})
 	}
+	is := map[string]error{}
+	for _, tt := range tests {
+		is[tt.tool] = tt.is
+	}
 	var (
 		mu   sync.Mutex
-		seen = map[string][2]bool{} // tool -> errors.Is matched, errors.As found a nilTrapError
+		seen = map[string]hookView{}
 	)
 	r.Use(func(ctx context.Context, req *mcp.CallToolRequest, info policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
 		res, err := next(ctx, req)
 		if res != nil && res.GetError() != nil {
-			got := res.GetError()
-			matched := false
-			for _, tt := range tests {
-				if tt.tool == info.Name && tt.is != nil {
-					matched = errors.Is(got, tt.is)
-				}
-			}
-			_, trap := errors.AsType[*nilTrapError](got)
 			mu.Lock()
-			seen[info.Name] = [2]bool{matched, trap}
+			seen[info.Name] = viewHookError(res.GetError(), is[info.Name])
 			mu.Unlock()
-			// errNotInChain forces a walk of the whole tree.
-			if errors.Is(got, errNotInChain) {
-				t.Errorf("%s: the hook saw an error that matches an error in no chain", info.Name)
-			}
 		}
 		return res, err
 	})
@@ -338,10 +350,58 @@ func TestCallHookInspectsErrorsHoldingNilPointers(t *testing.T) {
 		switch {
 		case !ok:
 			t.Errorf("%s: the hook saw no error", tt.tool)
-		case tt.is != nil && !got[0]:
+		case tt.is != nil && !got.matched:
 			t.Errorf("%s: errors.Is(error, %v) = false in the hook", tt.tool, tt.is)
-		case got[1]:
+		case got.inChain:
+			// errNotInChain forces a walk of the whole tree.
+			t.Errorf("%s: the hook saw an error that matches an error in no chain", tt.tool)
+		case got.trap:
 			t.Errorf("%s: errors.AsType found a *nilTrapError in the hook", tt.tool)
+		case tt.tool == "nil_bare" && !got.marshal:
+			t.Errorf("%s: the hook saw a nil pointer that is not a *fence.MarshalError", tt.tool)
 		}
+	}
+}
+
+// An error a handler records on the result it returns is not inspected for the
+// hooks: they see the value the handler set, and the fence middleware outside
+// them still gives the client the replacement's text.
+func TestCallHookSeesRecordedErrorAsSet(t *testing.T) {
+	t.Parallel()
+	recorded := &wrapError{text: "ok", cause: errors.Join((*nilTrapError)(nil), errors.New(forged))}
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	policy.AddTool(r, policy.Read, fixtureTool("recorded", policy.AnnotateRead("recorded")),
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			res := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}
+			res.SetError(recorded)
+			return res, nil, nil
+		})
+	var (
+		mu  sync.Mutex
+		saw error
+	)
+	r.Use(func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		res, err := next(ctx, req)
+		if res != nil {
+			mu.Lock()
+			saw = res.GetError()
+			mu.Unlock()
+		}
+		return res, err
+	})
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	cs := mcptest.Connect(t, installed(r))
+
+	text, isError := callText(t, cs, "recorded", nil)
+	if want := testFence.Text(forged); !isError || text != want {
+		t.Errorf("recorded = %q (isError %v), want the fenced replacement text %q", text, isError, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// The exact value, not an error that wraps or matches it.
+	if any(saw) != any(recorded) {
+		t.Errorf("the hook saw %v (%T), want the error the handler recorded", saw, saw)
 	}
 }
