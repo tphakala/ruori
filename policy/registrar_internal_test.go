@@ -42,7 +42,7 @@ func TestInstallCallsIntoTheServerWithoutTheLock(t *testing.T) {
 			return &mcp.CallToolResult{}, nil, nil
 		})
 	// AddTool refuses an invalid name, but the SDK only logs one through the
-	// server's logger (go-sdk v1.8.0 mcp/server.go:316-318, v1.9.1 :339-341).
+	// server's logger (go-sdk v1.9.1 mcp/server.go:339-341).
 	// This installer adds such a tool, so the logger runs while Install adds
 	// the tools.
 	r.registry().installers = append(r.registry().installers, func(s *mcp.Server) {

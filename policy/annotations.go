@@ -21,8 +21,8 @@ func AnnotateRead(title string) *mcp.ToolAnnotations {
 
 // AnnotateCreate returns annotations for a [Write] tool that only adds
 // things: DestructiveHint false and IdempotentHint false. DestructiveHint false
-// means the tool performs only additive updates (go-sdk v1.8.0
-// mcp/protocol.go:1965-1966), so a tool that appends, such as one that adds a
+// means the tool performs only additive updates (go-sdk v1.9.1
+// mcp/protocol.go:2066-2067), so a tool that appends, such as one that adds a
 // comment or a list entry, fits. For one whose repeat with the same arguments
 // has no further effect use [AnnotateIdempotentCreate]. A tool that removes or
 // overwrites data needs [AnnotateUpdate], [AnnotateNonIdempotentUpdate] or

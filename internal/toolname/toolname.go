@@ -12,16 +12,16 @@ import (
 const MaxLen = 128
 
 // IsRune reports whether r can be part of a tool name: an ASCII letter or
-// digit, "_", "-" or ".". It mirrors validToolNameRune in go-sdk v1.8.0
-// (mcp/tool.go:189-194).
+// digit, "_", "-" or ".". It mirrors validToolNameRune in go-sdk v1.9.1
+// (mcp/tool.go:287-292).
 func IsRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
 		r == '_' || r == '-' || r == '.'
 }
 
 // Check reports why name is not a valid tool name: it must be 1 to [MaxLen]
-// bytes of [IsRune] runes. It mirrors validateToolName in go-sdk v1.8.0
-// (mcp/tool.go:163-187), which only logs an invalid name; Check is the strict
+// bytes of [IsRune] runes. It mirrors validateToolName in go-sdk v1.9.1
+// (mcp/tool.go:261-285), which only logs an invalid name; Check is the strict
 // form. The error names each invalid rune once, quoted, not the whole name.
 func Check(name string) error {
 	if name == "" {
