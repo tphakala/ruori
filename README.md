@@ -84,7 +84,7 @@ The golden file lists each tool's name, title, description, annotations and sche
 ## Requirements
 
 - Go 1.27.
-- go-sdk v1.9.1.
+- The go-sdk version that `go.mod` requires; older go-sdk versions are not supported.
 
 ## License
 
