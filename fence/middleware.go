@@ -16,7 +16,7 @@ import (
 
 const (
 	// methodCallTool is the tool call method. The SDK keeps it unexported
-	// (mcp/protocol.go:2322, go-sdk v1.8.0).
+	// (go-sdk v1.9.1 mcp/protocol.go:2412).
 	methodCallTool = "tools/call"
 
 	openPrefix = `<untrusted-data source="`
@@ -33,9 +33,9 @@ const (
 // in its chain (see chain), so go-sdk takes the wire code from the first
 // non-nil *jsonrpc.Error and outer middleware still sees the chain. It has no
 // Unwrap method: go-sdk walks the returned error with errors.Is and errors.As
-// (internal/jsonrpc2/conn.go:695, messages.go:139-143, go-sdk v1.8.0), and
+// (go-sdk v1.9.1 internal/jsonrpc2/conn.go:724, messages.go:145-155), and
 // *jsonrpc.Error's Is and Error dereference their receiver
-// (internal/jsonrpc2/wire.go:85-96), so a plain Unwrap would let go-sdk reach a
+// (go-sdk v1.9.1 internal/jsonrpc2/wire.go:85-95), so a plain Unwrap would let go-sdk reach a
 // nil one.
 type fencedError struct {
 	text string
@@ -95,13 +95,13 @@ func (e *fencedError) As(target any) bool { return assign(e.err, target) }
 //   - An error whose Error method panics becomes a [*MarshalError] for its
 //     type, when the middleware is the first to read the text. go-sdk reads the
 //     text of a typed handler's error itself, except a bare *jsonrpc.Error
-//     (mcp/server.go:427), in SetError (mcp/protocol.go:337-339, go-sdk
-//     v1.8.0), before the middleware runs, and recovers nothing there
-//     (no recover in go-sdk v1.8.0 mcp/ or internal/jsonrpc2/), so a typed
+//     (go-sdk v1.9.1 mcp/server.go:450-452), in SetError (go-sdk v1.9.1
+//     mcp/protocol.go:409-415), before the middleware runs, and recovers
+//     nothing there (no recover in go-sdk v1.9.1 mcp/ or internal/jsonrpc2/), so a typed
 //     handler must not return such an error. That includes a chain whose Error
 //     text calls the Error method of a nil pointer that is not safe on a nil
 //     receiver, such as an errors.Join holding a nil *jsonrpc.Error, whose
-//     Error reads its receiver (internal/jsonrpc2/wire.go:84-86, go-sdk v1.8.0).
+//     Error reads its receiver (go-sdk v1.9.1 internal/jsonrpc2/wire.go:85-87).
 //   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
 //     SetError as the only text (the reason and the fenced detail for a
 //     [RefuseWith] error), and otherwise has each text block that is not a
@@ -182,8 +182,8 @@ func (f *Fence) requestError(err error) error {
 
 // bareWireError returns err when it is itself a non-nil *jsonrpc.Error, with no
 // wrapper. go-sdk treats only that as a protocol error to send as it is: it
-// checks the dynamic type exactly (mcp/server.go:427 and
-// internal/jsonrpc2/messages.go:134, go-sdk v1.8.0). One found only through
+// checks the dynamic type exactly (go-sdk v1.9.1 mcp/server.go:450 and
+// internal/jsonrpc2/messages.go:145). One found only through
 // Unwrap is not trusted: go-sdk's client wraps an upstream server's error that
 // way (a handler that proxies it returns the wrapped error), so its message can
 // be upstream text.
