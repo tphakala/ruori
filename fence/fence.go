@@ -32,7 +32,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -225,7 +224,7 @@ func errorText(v any) (data any, ok bool) {
 	if _, isMarshaler := v.(json.Marshaler); isMarshaler {
 		return v, true
 	}
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+	if isNilPointer(v) {
 		return v, true
 	}
 	return errorString(e)

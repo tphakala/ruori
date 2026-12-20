@@ -22,6 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `mcptest`: `DescriptionsTopLevel` also checks properties in root `allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas` and `dependencies` subschemas, so an output schema whose root is a union is checked at the default depth.
 - `mcptest`: schema findings name the property by JSON Pointer (`/properties/filter/items/properties/name`) instead of a dotted path (`filter.items.name`).
 - `mcptest`: a property whose schema is `false` (a forbidden property) no longer needs a description.
+- `fence`: the error `Middleware` returns for a failed request that is not a tools/call no longer has an `Unwrap` method, so `errors.Unwrap` returns nil for it. `errors.Is` and `errors.As` still match what the handler's error matches, skipping nil pointers in its chain, and now keep the rest of a chain that holds a typed nil `*jsonrpc.Error`.
+
+### Fixed
+
+- `fence`: `(*RefusalError).Error` and `(*MarshalError).Error` return `<nil>` for a nil receiver, so reading the text of an `errors.Join` that holds a typed nil one no longer panics (go-sdk reads a typed tool handler's error text before the middleware runs).
+- `fence`: the middleware skips nil pointers in an error chain, so a typed nil `*RefusalError` or `*MarshalError` no longer hides a real one after it, and a typed nil wrapper in the chain no longer makes the middleware panic.
+- `fence`: a failed request that is not a tools/call keeps the wire code of a `*jsonrpc.Error` that follows a typed nil one in its chain, and no longer makes go-sdk panic when a typed nil one follows a real one.
+- `fence`: the middleware no longer calls `Error` on a handler error that is a nil pointer. It becomes a `*MarshalError` for its type, for typed tool handlers as well.
 
 ## [0.1.1] - 2026-12-18
 
