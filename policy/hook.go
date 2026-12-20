@@ -160,7 +160,7 @@ func guard(exposed map[string]Class, info CallInfo, next mcp.ToolHandler) mcp.To
 // server's middleware and the tool. A result of another type is an error, so
 // a hook never sees one, and a nil result without an error becomes an empty
 // result. go-sdk replaces the nil result of a tool that returns no error
-// with an empty one (go-sdk v1.9.1 mcp/server.go:1075-1077), but middleware
+// with an empty one (go-sdk v1.9.1 mcp/server.go:1076-1078), but middleware
 // between the hooks and the tool can still return nil.
 func innermost(next mcp.MethodHandler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- ruori requires go-sdk v1.9.1 (was v1.8.0).
 - `policy`: `Install` on a server it already installed on no longer seals and fences each call a second time: the stack of the earlier `Install` of the same registrar passes the call through.
 - `mcptest`: the input-schema and output-schema description rules also walk `allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas` and `dependencies`, and at `DescriptionsAll` also `additionalItems`, `contains`, `unevaluatedItems`, `patternProperties`, `unevaluatedProperties`, `contentSchema`, `$defs` and `definitions`. `not`, `if` and `propertyNames` are skipped, and `$ref` is not followed, so each definition is checked once where it is defined. A property counts as described when a schema applied in place to the same value describes a property of that name, so a `then` or `allOf` branch that only constrains a described property needs no description of its own.
 - `mcptest`: `DescriptionsTopLevel` also checks properties in root `allOf`, `anyOf`, `oneOf`, `then`, `else`, `dependentSchemas` and `dependencies` subschemas, so an output schema whose root is a union is checked at the default depth.
@@ -26,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `policy`: a call result that asks the client for input with only `RequestState` set keeps nil Content through the call hooks, as go-sdk leaves it; the hooks no longer add an empty content list to it.
 - `fence`: `(*RefusalError).Error` and `(*MarshalError).Error` return `<nil>` for a nil receiver, so reading the text of an `errors.Join` that holds a typed nil one no longer panics (go-sdk reads a typed tool handler's error text before the middleware runs).
 - `fence`: the middleware skips nil pointers in an error chain, so a typed nil `*RefusalError` or `*MarshalError` no longer hides a real one after it, and a typed nil wrapper in the chain no longer makes the middleware panic.
 - `fence`: a failed request that is not a tools/call keeps the wire code of a `*jsonrpc.Error` that follows a typed nil one in its chain, and no longer makes go-sdk panic when a typed nil one follows a real one.

@@ -24,7 +24,7 @@ Normalization for title and description comparisons: lowercase, replace `_`, `-`
 | Rule | Default behavior |
 |---|---|
 | `no-tools` | An empty list gives one set-level finding, unless `ExpectTools` was given an empty set. |
-| `annotations` | Nil annotations are a finding. The spec defaults then apply (`destructiveHint` and `openWorldHint` default to true, go-sdk v1.8.0 `mcp/protocol.go:1970-1984`), so a client treats the tool as an open-world destructive write. The hint rules are skipped for that tool. |
+| `annotations` | Nil annotations are a finding. The spec defaults then apply (`destructiveHint` and `openWorldHint` default to true, go-sdk v1.9.1 `mcp/protocol.go:2071-2085`), so a client treats the tool as an open-world destructive write. The hint rules are skipped for that tool. |
 | `title` | A title is required, in `Tool.Title` or `Annotations.Title` (`TitleIn` narrows that). A title that equals the name after normalization is a finding. With nil annotations and `TitleIn(TitleAnnotations)` the result is a title finding, never a nil dereference. |
 | `description` | Non-empty, at least 40 runes after trimming, and not equal after normalization to the name or either title. A description that restates the name or a title gets that finding only, not also a length finding. |
 | `hints` | `OpenWorldHint` must be set. A tool with `ReadOnlyHint` false must set `DestructiveHint`. A read tool with `DestructiveHint` true is a finding. |
@@ -75,11 +75,11 @@ A node and the subschemas reachable from it through in-place keywords form a gro
 
 Messages name the property by its JSON Pointer (RFC 6901) from the schema root, for example `/properties/filter/items/properties/name` or `/$defs/Address/properties/street`. A `~` in a key is written `~0` and a `/` is written `~1`, so the pointer is unambiguous for any property name, definition name or `patternProperties` pattern. `SchemaProperties(schema, depth)` yields the same property locations with their pointers in a fixed order: for each group, its members' properties (members in walk order, properties sorted by name), then the groups below it. It does not say which ones need a description.
 
-Schemas go-sdk generates from Go types inline shared types, so their properties sit only under `properties`, `items` and `additionalProperties` (jsonschema-go v0.4.3, the version go-sdk v1.8.0 and v1.9.1 require). The other keywords come from hand-written schemas and from tools other servers list.
+Schemas go-sdk generates from Go types inline shared types, so their properties sit only under `properties`, `items` and `additionalProperties` (jsonschema-go v0.4.3, the version go-sdk v1.9.1 requires). The other keywords come from hand-written schemas and from tools other servers list.
 
 ## Sibling mentions
 
-A description mentions another tool only as a whole word. The rune before the name must be absent or outside the tool-name runes (`A-Z`, `a-z`, `0-9`, `_`, `-`, `.`, from `validToolNameRune` in go-sdk v1.8.0 `mcp/tool.go:189-194`). The rune after it must be absent, outside that set, or a `.` that is not followed by a name rune, so a sentence-ending period still counts. So `agy_run` does not count as a mention inside `agy_run_sync`, and `see a.list.` mentions `a.list` while `see a.list.x` does not. The rule is skipped when only one tool is listed.
+A description mentions another tool only as a whole word. The rune before the name must be absent or outside the tool-name runes (`A-Z`, `a-z`, `0-9`, `_`, `-`, `.`, from `validToolNameRune` in go-sdk v1.9.1 `mcp/tool.go:287-292`). The rune after it must be absent, outside that set, or a `.` that is not followed by a name rune, so a sentence-ending period still counts. So `agy_run` does not count as a mention inside `agy_run_sync`, and `see a.list.` mentions `a.list` while `see a.list.x` does not. The rule is skipped when only one tool is listed.
 
 ## Golden file
 
@@ -110,7 +110,7 @@ The form is a JSON array sorted by name. Each element has these keys in this ord
 - The tool description is in the file by default, because it is the text a model reads most. `GoldenOmitDescription()` leaves out the tool description only; property descriptions inside the schemas stay.
 - `_meta` and icons are left out: `_meta` holds arbitrary values (a build id there would churn the file) and icons are display data, often large data URIs.
 - The file has two-space indentation, LF line endings and one trailing newline. `SetEscapeHTML(false)` keeps `<`, `>` and `&` readable. The fence rule against that setting (`docs/plan.md`, `fence`) does not apply: the fence output is read by a model, this file by people in a diff.
-- The form is written by an explicit struct, not by marshaling `mcp.Tool`, so a field the SDK adds, or the `MCPGODEBUG=hintomitempty=1` setting that changes how annotations marshal, cannot change the file. Two tools with the same name stop the test, because the order would then depend on the input.
+- The form is written by an explicit struct, not by marshaling `mcp.Tool`, so a field the SDK adds cannot change the file. Two tools with the same name stop the test, because the order would then depend on the input.
 
 **Update switch.** Update mode is on when the `MCPTEST_UPDATE_GOLDEN` environment variable parses as true with `strconv.ParseBool` (`1`, `t`, `true` and so on); empty or false compares; any other value stops the test with `Fatalf` naming the variable. `GoldenUpdate(b)` replaces the variable both ways (true updates, false compares), so a test with its own `-update` flag passes it as `GoldenUpdate(*update)`, and a test that must not depend on the shell passes `GoldenUpdate(false)`. The library registers no flag, which would panic in a program that has one with the same name (`flag.Var` panics on a redefined flag, `flag/flag.go:1024`, Go 1.27.5). The variable is read on every call, so changing it reruns a cached `go test` result (checked with Go 1.27.5: a second identical run was served from the cache, a run with the variable set was not). In update mode the helper creates missing directories, writes the file, logs its path and the test passes. So do not export the variable in CI: every golden test would pass while rewriting files.
 
@@ -125,7 +125,7 @@ The form is a JSON array sorted by name. Each element has these keys in this ord
 - The warning rule is a presence check with a two-word negation window, not a reading of the sentence. "Not only destructive" counts as negated, and a negator more than two words back, or before a comma, is missed.
 - The output schema rule sees only the listed schema, not what a handler returns, so it cannot detect a handler that returns a non-nil output next to fenced text.
 - `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
-- Tool names are not checked: go-sdk v1.8.0 only logs an invalid name at registration (`mcp/server.go:316-318`), and a name's style is a house rule (`Check`).
+- Tool names are not checked: go-sdk v1.9.1 only logs an invalid name at registration (`mcp/server.go:339-341`), and a name's style is a house rule (`Check`).
 - Schemas are checked for descriptions and the `enum=` leak, not for validity.
 - `$ref` is not followed (see Schema walk). A property that only references a definition needs its own description, and at `DescriptionsTopLevel` a root whose properties come only through `$ref`, such as a `oneOf` of `$ref` branches, checks nothing; `DescriptionsAll` checks the definitions.
 - A group member that reuses a property name with a different meaning inherits the other member's description.
