@@ -18,9 +18,9 @@ var (
 // only the Go type, never the value or the cause, because the cause can quote
 // the rejected value (a json.Number holding text, for one), and an error
 // returned from a handler reaches the client unfenced. [Fence.Middleware] also
-// builds one for a handler error that is a nil pointer, whose Error method it
-// does not call, or whose Error method panicked, when it is the first to read
-// the text: go-sdk reads a typed handler's error text itself, before the
+// builds one for a handler error that is a nil pointer, without calling its
+// Error method, and for one whose Error method panicked when it is the first to
+// read the text: go-sdk reads a typed handler's error text itself, before the
 // middleware runs. It records one too, joined to the handler's error, when the
 // detail of a [RefuseWith] error cannot be marshaled. Unwrap returns the
 // underlying error for server-side logging only.
