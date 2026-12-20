@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -159,5 +160,188 @@ func TestInstallWithFenceStillSeals(t *testing.T) {
 	}
 	if slices.Contains(listedNames(t, s), "direct") {
 		t.Error(`tools/list shows "direct"`)
+	}
+}
+
+// nilTrapError is an error whose methods panic when called on a nil receiver. It
+// calls panic instead of dereferencing nil: on Windows that fault can crash the
+// runtime instead of panicking (tphakala/ruori#21). A regression that calls one
+// of its methods through a nil pointer fails with a panic that names the method.
+type nilTrapError struct{ cause error }
+
+func (e *nilTrapError) Error() string { e.mustNotBeNil("Error"); return "trap" }
+func (e *nilTrapError) Is(error) bool { e.mustNotBeNil("Is"); return false }
+func (e *nilTrapError) As(any) bool   { e.mustNotBeNil("As"); return false }
+func (e *nilTrapError) Unwrap() error { e.mustNotBeNil("Unwrap"); return e.cause }
+
+func (e *nilTrapError) mustNotBeNil(method string) {
+	if e == nil {
+		panic("nilTrapError: " + method + " called on a nil receiver")
+	}
+}
+
+// errNotInChain is in no error this file builds, so errors.Is with it as the
+// target walks the whole tree and calls every Is method on the way.
+var errNotInChain = errors.New("in no chain")
+
+// wrapError has a safe Error method and wraps cause, which can be a typed nil
+// pointer.
+type wrapError struct {
+	text  string
+	cause error
+}
+
+func (e *wrapError) Error() string { return e.text }
+
+func (e *wrapError) Unwrap() error { return e.cause }
+
+// A typed tool handler registered with AddTool that returns an error holding a
+// nil pointer does not take the server down, and a middleware added after
+// Install can inspect the error the result records. Without the wrap in
+// AddTool, go-sdk reads the error text in SetError before any middleware runs
+// (go-sdk v1.9.1 mcp/server.go:455, mcp/protocol.go:409-412) and the nil
+// pointer's Error method panics on a goroutine nothing recovers.
+func TestInstallFencesErrorsHoldingNilPointers(t *testing.T) {
+	t.Parallel()
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	upstream, refusal := errors.New(forged), fence.Refuse("not allowed")
+	tests := []struct {
+		tool string
+		err  error
+		want string
+		// is is an error the recorded error must match.
+		is error
+	}{
+		{"nil_bare", (*nilTrapError)(nil), "fence: cannot marshal *policy_test.nilTrapError", fence.ErrMarshal},
+		{"nil_joined", errors.Join((*nilTrapError)(nil), upstream), testFence.Text(forged), upstream},
+		{"nil_joined_refusal", errors.Join((*nilTrapError)(nil), refusal), "not allowed", refusal},
+	}
+	for _, tt := range tests {
+		policy.AddTool(r, policy.Read, fixtureTool(tt.tool, policy.AnnotateRead(tt.tool)),
+			func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+				return nil, nil, tt.err
+			})
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	s := installed(r)
+	var (
+		mu       sync.Mutex
+		recorded = map[string]error{}
+	)
+	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			ctr, isResult := res.(*mcp.CallToolResult)
+			call, isCall := req.(*mcp.CallToolRequest)
+			if isResult && isCall && ctr != nil && ctr.GetError() != nil {
+				mu.Lock()
+				recorded[call.Params.Name] = ctr.GetError()
+				mu.Unlock()
+			}
+			return res, err
+		}
+	})
+	cs := mcptest.Connect(t, s)
+
+	for _, tt := range tests {
+		t.Run(tt.tool, func(t *testing.T) {
+			t.Parallel()
+			text, isError := callText(t, cs, tt.tool, nil)
+			if !isError || text != tt.want {
+				t.Errorf("%s = %q (isError %v), want the error text %q", tt.tool, text, isError, tt.want)
+			}
+			mu.Lock()
+			got := recorded[tt.tool]
+			mu.Unlock()
+			if got == nil {
+				t.Fatalf("no error recorded on the %s result", tt.tool)
+			}
+			// errNotInChain forces a walk of the whole tree, which calls the Is
+			// method of every node, and a nil *nilTrapError in it panics.
+			if errors.Is(got, errNotInChain) {
+				t.Errorf("recorded error %v matches an error in no chain", got)
+			}
+			if !errors.Is(got, tt.is) {
+				t.Errorf("recorded error %v does not match %v", got, tt.is)
+			}
+			if trap, ok := errors.AsType[*nilTrapError](got); ok {
+				t.Errorf("recorded error %v holds a %T (%p), want nil pointers skipped", got, trap, trap)
+			}
+		})
+	}
+}
+
+// A call hook reads the error of a typed handler's result: it must be able to
+// call errors.Is and errors.As on it. go-sdk reads a wrapper's safe Error text
+// without trouble, so only the wrap in AddTool keeps a hook from reaching the
+// nil pointer below it.
+func TestCallHookInspectsErrorsHoldingNilPointers(t *testing.T) {
+	t.Parallel()
+	errSentinel := errors.New("sentinel")
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	tests := []struct {
+		tool string
+		err  error
+		// is is an error the error the hook sees must match, or nil.
+		is error
+	}{
+		{"wrapped_nil", &wrapError{text: "ok", cause: (*nilTrapError)(nil)}, nil},
+		{"joined_sentinel", errors.Join((*nilTrapError)(nil), errSentinel), errSentinel},
+		{"wrapped_joined_sentinel", &wrapError{text: "ok", cause: errors.Join((*nilTrapError)(nil), errSentinel)}, errSentinel},
+	}
+	for _, tt := range tests {
+		policy.AddTool(r, policy.Read, fixtureTool(tt.tool, policy.AnnotateRead(tt.tool)),
+			func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+				return nil, nil, tt.err
+			})
+	}
+	var (
+		mu   sync.Mutex
+		seen = map[string][2]bool{} // tool -> errors.Is matched, errors.As found a nilTrapError
+	)
+	r.Use(func(ctx context.Context, req *mcp.CallToolRequest, info policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		res, err := next(ctx, req)
+		if res != nil && res.GetError() != nil {
+			got := res.GetError()
+			matched := false
+			for _, tt := range tests {
+				if tt.tool == info.Name && tt.is != nil {
+					matched = errors.Is(got, tt.is)
+				}
+			}
+			_, trap := errors.AsType[*nilTrapError](got)
+			mu.Lock()
+			seen[info.Name] = [2]bool{matched, trap}
+			mu.Unlock()
+			// errNotInChain forces a walk of the whole tree.
+			if errors.Is(got, errNotInChain) {
+				t.Errorf("%s: the hook saw an error that matches an error in no chain", info.Name)
+			}
+		}
+		return res, err
+	})
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	cs := mcptest.Connect(t, installed(r))
+
+	for _, tt := range tests {
+		if _, isError := callText(t, cs, tt.tool, nil); !isError {
+			t.Errorf("%s is not an error result", tt.tool)
+		}
+		mu.Lock()
+		got, ok := seen[tt.tool]
+		mu.Unlock()
+		switch {
+		case !ok:
+			t.Errorf("%s: the hook saw no error", tt.tool)
+		case tt.is != nil && !got[0]:
+			t.Errorf("%s: errors.Is(error, %v) = false in the hook", tt.tool, tt.is)
+		case got[1]:
+			t.Errorf("%s: errors.AsType found a *nilTrapError in the hook", tt.tool)
+		}
 	}
 }

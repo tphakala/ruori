@@ -52,6 +52,33 @@ func (e *multiError) Error() string { return e.text }
 
 func (e *multiError) Unwrap() []error { return e.causes }
 
+// nilTrapError is an error whose methods panic when called on a nil receiver. It
+// calls panic instead of dereferencing nil: on Windows that fault can crash the
+// runtime instead of panicking (tphakala/ruori#21). A regression that calls one
+// of its methods through a nil pointer fails with a panic that names the method.
+type nilTrapError struct{ cause error }
+
+func (e *nilTrapError) Error() string { e.mustNotBeNil("Error"); return "trap" }
+func (e *nilTrapError) Is(error) bool { e.mustNotBeNil("Is"); return false }
+func (e *nilTrapError) As(any) bool   { e.mustNotBeNil("As"); return false }
+func (e *nilTrapError) Unwrap() error { e.mustNotBeNil("Unwrap"); return e.cause }
+
+func (e *nilTrapError) mustNotBeNil(method string) {
+	if e == nil {
+		panic("nilTrapError: " + method + " called on a nil receiver")
+	}
+}
+
+// errNotInChain is in no error a test builds, so errors.Is with it as the target
+// walks the whole tree and calls every Is method on the way.
+var errNotInChain = errors.New("in no chain")
+
+// atDepth returns an error that holds a nil *nilTrapError two wrappers down, with
+// wrapper text that tries to inject and ok as the one readable part.
+func atDepth(ok error) error {
+	return fmt.Errorf("a %s: %w", injection, errors.Join(ok, fmt.Errorf("b: %w", (*nilTrapError)(nil))))
+}
+
 // timeoutError is a value-type error with a Timeout method, for matching
 // through an interface target.
 type timeoutError struct{}
@@ -379,17 +406,17 @@ func handlerErrorCases(f *fence.Fence) []callCase {
 		{
 			name: "typed nil refusal in the chain", kind: typedTool,
 			result: failWith(&chainError{text: injection, cause: (*fence.RefusalError)(nil)}),
-			want:   errText(f.Text(injection)),
+			want:   errText("fence: cannot marshal *fence_test.chainError"),
 		},
 		{
 			name: "raw typed nil MarshalError in the chain", kind: rawTool,
 			result: failWith(&chainError{text: injection, cause: (*fence.MarshalError)(nil)}),
-			want:   errText(f.Text(injection)),
+			want:   errText("fence: cannot marshal *fence_test.chainError"),
 		},
 		{
 			name: "raw typed nil jsonrpc error in the chain", kind: rawTool,
 			result: failWith(&chainError{text: injection, cause: (*jsonrpc.Error)(nil)}),
-			want:   errText(f.Text(injection)),
+			want:   errText("fence: cannot marshal *fence_test.chainError"),
 		},
 		{
 			name: "raw typed nil jsonrpc error as the error", kind: rawTool,
@@ -429,6 +456,60 @@ func handlerErrorCases(f *fence.Fence) []callCase {
 			result: failWith((*fence.RefusalError)(nil)), want: errText("fence: cannot marshal *fence.RefusalError"),
 		},
 		{
+			name: "raw nil pointer at depth", kind: rawTool,
+			result: failWith(atDepth(errors.New("other"))), want: errText(f.Text("other")),
+		},
+		{
+			name: "raw nil pointer joined before a refusal", kind: rawTool,
+			result: failWith(errors.Join((*nilTrapError)(nil), fence.Refuse("not allowed"))), want: errText("not allowed"),
+		},
+		{
+			name: "raw nil pointer joined before a refusal with detail", kind: rawTool,
+			result: failWith(errors.Join((*nilTrapError)(nil), fence.RefuseWith(refusalReason, map[string]any{"field": "name"}))),
+			want:   outcome{IsError: true, Texts: []string{refusalReason, mustJSON(f, map[string]any{"field": "name"})}},
+		},
+		{
+			// go-sdk reads the safe Error text of the typed handler's error, then
+			// the middleware replaces the recorded error.
+			name: "typed wrapper whose causes are all nil pointers", kind: typedTool,
+			result: failWith(&multiError{text: injection, causes: []error{(*nilTrapError)(nil), (*nilTrapError)(nil)}}),
+			want:   errText("fence: cannot marshal *fence_test.multiError"),
+		},
+		{
+			name: "error result without content recording a wrapper above a nil pointer", kind: typedTool,
+			result: returnResult(func() *mcp.CallToolResult {
+				res := &mcp.CallToolResult{}
+				res.SetError(&chainError{text: injection, cause: errors.Join((*nilTrapError)(nil), errors.New(injection))})
+				res.Content = nil
+				return res
+			}),
+			want: errText(f.Text(injection)),
+		},
+		{
+			// go-sdk fills the content from the safe outer Error text; the text
+			// the client sees is the one of the replacement, as on every path.
+			name: "typed wrapper above a nil pointer", kind: typedTool,
+			result: failWith(&chainError{text: injection, cause: errors.Join((*nilTrapError)(nil), errors.New("other"))}),
+			want:   errText(f.Text("other")),
+		},
+		{
+			name: "error result with content recording a wrapper above a nil pointer", kind: typedTool,
+			result: returnResult(func() *mcp.CallToolResult {
+				res := textResult(true, injection)
+				res.SetError(&chainError{text: injection, cause: errors.Join((*nilTrapError)(nil), errors.New("other"))})
+				return res
+			}),
+			want: errText(f.Text("other")),
+		},
+		{
+			name: "typed nil refusal joined before an error", kind: typedTool,
+			result: failWith(errors.Join((*fence.RefusalError)(nil), errors.New("other"))), want: errText(f.Text("other")),
+		},
+		{
+			name: "typed nil MarshalError joined before an error", kind: typedTool,
+			result: failWith(errors.Join((*fence.MarshalError)(nil), errors.New("other"))), want: errText(f.Text("other")),
+		},
+		{
 			name: "raw Error method panics", kind: rawTool,
 			result: failWith(panicError{payload: injection}), want: errText(panicErrorText),
 		},
@@ -455,6 +536,230 @@ func runCase(tb testing.TB, f *fence.Fence, c *callCase, copies int) outcome {
 	s := newServer(f, copies)
 	addTool(s, c.kind, c.result)
 	return callOutcome(tb, connect(tb, s), c.args)
+}
+
+// inspectableCase is a row of TestInspectable: the error, and what Inspectable
+// must give for it.
+type inspectableCase struct {
+	name string
+	err  error
+	text string
+	// marshal is whether the result is a *MarshalError; cause is whether its
+	// Unwrap gives an error.
+	marshal, cause bool
+	refusal        bool
+	// multi is whether the error holds a *multiError that errors.AsType finds.
+	multi bool
+	// same is whether Inspectable must return the error itself.
+	same bool
+	is   []error
+}
+
+func inspectableCases() []inspectableCase {
+	return []inspectableCase{
+		{
+			name: "nil pointer as the error", err: (*nilTrapError)(nil),
+			text: "fence: cannot marshal *fence_test.nilTrapError", marshal: true,
+		},
+		{
+			name: "nil pointer at depth", err: atDepth(errUpstream),
+			text: "upstream failed", is: []error{errUpstream},
+		},
+		{
+			name: "nil pointer joined before a refusal", err: errors.Join((*nilTrapError)(nil), fence.Refuse("no")),
+			text: "no", refusal: true,
+		},
+		{
+			// ruori's own error types are not readable or matchable as nil pointers.
+			name: "nil refusal and marshal errors joined before an error",
+			err:  errors.Join((*fence.RefusalError)(nil), (*fence.MarshalError)(nil), errors.New("x")),
+			text: "x",
+		},
+		{
+			name: "wrapper whose causes are all nil pointers",
+			err:  &multiError{text: injection, causes: []error{(*nilTrapError)(nil), (*nilTrapError)(nil)}},
+			text: "fence: cannot marshal *fence_test.multiError", marshal: true, cause: true, multi: true,
+		},
+		{
+			// A part whose Error method panics is left out, and its payload with it.
+			name: "part whose Error method panics",
+			err:  errors.Join((*nilTrapError)(nil), panicError{payload: injection}, errors.New("x")),
+			text: "x",
+		},
+		{
+			name: "empty readable text", err: errors.Join((*nilTrapError)(nil), errors.New("")),
+			text: "",
+		},
+		{
+			name: "parts around a nil pointer", err: errors.Join(errors.New("a"), (*nilTrapError)(nil), errors.New("b")),
+			text: "a\nb",
+		},
+		{
+			name: "only parts whose Error method panics", err: errors.Join((*nilTrapError)(nil), panicError{payload: injection}),
+			text: "fence: cannot marshal *errors.joinError", marshal: true, cause: true,
+		},
+		{
+			name: "nil interface next to a nil pointer",
+			err:  &multiError{text: injection, causes: []error{nil, (*nilTrapError)(nil), errors.New("x")}},
+			text: "x", multi: true,
+		},
+		{
+			name: "nil interface and no nil pointer", err: &multiError{text: injection, causes: []error{nil, errUpstream}},
+			same: true,
+		},
+		{
+			name: "no nil pointer and an Error method that panics", err: panicError{payload: injection},
+			same: true,
+		},
+	}
+}
+
+func TestInspectable(t *testing.T) {
+	if got := fence.Inspectable(nil); got != nil {
+		t.Fatalf("Inspectable(nil) = %v, want nil", got)
+	}
+	untouched := fmt.Errorf("x: %w", errUpstream)
+	if got := fence.Inspectable(untouched); any(got) != any(untouched) {
+		t.Fatalf("Inspectable(%v) = %v (%T), want the same error", untouched, got, got)
+	}
+	for _, tt := range inspectableCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			checkInspected(t, fence.Inspectable(tt.err), &tt)
+		})
+	}
+}
+
+// checkInspected checks what Inspectable returned for the error of tt.
+func checkInspected(tb testing.TB, got error, tt *inspectableCase) {
+	tb.Helper()
+	if got == nil {
+		tb.Fatal("Inspectable returned nil")
+	}
+	if tt.same {
+		if any(got) != any(tt.err) {
+			tb.Fatalf("Inspectable(%v) = %v (%T), want the same error", tt.err, got, got)
+		}
+		return
+	}
+	if text := got.Error(); text != tt.text || strings.Contains(text, injection) {
+		tb.Fatalf("Error() = %q, want %q", text, tt.text)
+	}
+	isMarshal := reflect.TypeOf(got) == reflect.TypeFor[*fence.MarshalError]()
+	if isMarshal != tt.marshal {
+		tb.Fatalf("result is a %T, want a *MarshalError: %v", got, tt.marshal)
+	}
+	cause := errors.Unwrap(got)
+	if (cause != nil) != tt.cause {
+		tb.Fatalf("Unwrap() = %v, want a cause: %v", cause, tt.cause)
+	}
+	if cause != nil && any(fence.Inspectable(cause)) != any(cause) {
+		tb.Fatalf("the cause %T is not already inspectable", cause)
+	}
+	checkInspectedMatches(tb, got, tt, isMarshal)
+	if again := fence.Inspectable(got); any(again) != any(got) {
+		tb.Errorf("Inspectable of the result = %v (%T), want the same error", again, again)
+	}
+}
+
+// checkInspectedMatches checks what errors.Is and errors.As find through the
+// error Inspectable returned.
+func checkInspectedMatches(tb testing.TB, got error, tt *inspectableCase, isMarshal bool) {
+	tb.Helper()
+	for _, target := range tt.is {
+		if !errors.Is(got, target) {
+			tb.Errorf("errors.Is(got, %v) = false", target)
+		}
+	}
+	// errNotInChain forces a walk of the whole tree, which calls the Is method of
+	// every node, and a nil *nilTrapError in it panics.
+	if errors.Is(got, errNotInChain) {
+		tb.Error("errors.Is(got, an error in no chain) = true")
+	}
+	if errors.Is(got, fence.ErrMarshal) != isMarshal {
+		tb.Errorf("errors.Is(got, ErrMarshal) = %v, want %v", !isMarshal, isMarshal)
+	}
+	if trap, ok := errors.AsType[*nilTrapError](got); ok {
+		tb.Errorf("errors.AsType[*nilTrapError] found %p", trap)
+	}
+	if _, ok := errors.AsType[*multiError](got); ok != tt.multi {
+		tb.Errorf("errors.AsType[*multiError] found %v, want %v", ok, tt.multi)
+	}
+	if _, ok := errors.AsType[*fence.RefusalError](got); ok != tt.refusal {
+		tb.Errorf("errors.AsType[*RefusalError] found %v, want %v", ok, tt.refusal)
+	}
+}
+
+// countingError counts the calls of its Error method.
+type countingError struct{ calls int }
+
+func (e *countingError) Error() string { e.calls++; return "counted" }
+
+// sliceError is an error that cannot be compared with ==.
+type sliceError []string
+
+func (e sliceError) Error() string { return strings.Join(e, ",") }
+
+// unwrapper is an interface that a nil *nilTrapError satisfies and that no node
+// of the trees these tests build does.
+type unwrapper interface {
+	error
+	Unwrap() error
+}
+
+// asNilError has an As method that hands out a typed nil *nilTrapError as an
+// unwrapper target.
+type asNilError struct{}
+
+func (asNilError) Error() string { return "as nil" }
+
+func (asNilError) As(target any) bool {
+	p, ok := target.(*unwrapper)
+	if ok {
+		*p = (*nilTrapError)(nil)
+	}
+	return ok
+}
+
+// TestInspectableReadsOnlyWhatItMust checks how often Inspectable calls Error:
+// never for an error with no nil pointer, and once for each part of the tree
+// that holds none when a nil pointer makes it read them.
+func TestInspectableReadsOnlyWhatItMust(t *testing.T) {
+	plain, first, second := &countingError{}, &countingError{}, &countingError{}
+	_ = fence.Inspectable(errors.Join(plain, &chainError{text: "w", cause: plain}))
+	if plain.calls != 0 {
+		t.Fatalf("Error called %d times on an error with no nil pointer, want 0", plain.calls)
+	}
+	// The wrapper is the maximal nil-free subtree, so only its own Error is read.
+	got := fence.Inspectable(errors.Join(first, (*nilTrapError)(nil), &chainError{text: "w", cause: second}))
+	if first.calls != 1 || second.calls != 0 {
+		t.Fatalf("Error called %d and %d times, want once on the part and never below it", first.calls, second.calls)
+	}
+	if got.Error() != "counted\nw" || first.calls != 1 {
+		t.Fatalf("Error() = %q after %d calls, want the text read once", got.Error(), first.calls)
+	}
+}
+
+// TestInspectableMatchesNonComparableTarget pins the guard that keeps a node
+// that cannot be compared with == from panicking when it is also the target's
+// type.
+func TestInspectableMatchesNonComparableTarget(t *testing.T) {
+	got := fence.Inspectable(errors.Join((*nilTrapError)(nil), sliceError{"a"}))
+	if errors.Is(got, sliceError{"a"}) {
+		t.Fatal("errors.Is matched a target that cannot be compared")
+	}
+	if _, ok := errors.AsType[sliceError](got); !ok {
+		t.Fatal("errors.AsType did not find the sliceError")
+	}
+}
+
+// TestInspectableSkipsNilFromAsMethod checks that an As method that hands out a
+// typed nil pointer in an interface is not a match, so no caller gets a nil
+// pointer to call a method on.
+func TestInspectableSkipsNilFromAsMethod(t *testing.T) {
+	got := fence.Inspectable(errors.Join((*nilTrapError)(nil), asNilError{}))
+	if u, ok := errors.AsType[unwrapper](got); ok {
+		t.Fatalf("errors.AsType[unwrapper] found %T %p, want nothing", u, u)
+	}
 }
 
 func TestMiddlewareFencesHandlerErrors(t *testing.T) {
@@ -508,6 +813,14 @@ func TestMiddlewareDoesNotMutateHandlerResult(t *testing.T) {
 				StructuredContent: map[string]any{"a": injection},
 			}
 			res.SetError(fence.RefuseWith("r", failingDetail()))
+			return res
+		}()},
+		{"error result recording an error that holds a nil pointer", func() *mcp.CallToolResult {
+			res := &mcp.CallToolResult{
+				IsError: true, Content: textResult(true, injection).Content,
+				StructuredContent: map[string]any{"a": injection},
+			}
+			res.SetError(&chainError{text: injection, cause: (*nilTrapError)(nil)})
 			return res
 		}()},
 		{"success with structuredContent", &mcp.CallToolResult{
@@ -594,15 +907,26 @@ func TestMiddlewareKeepsErrorForOuterMiddleware(t *testing.T) {
 		is   error
 		// also is a second error the recorded error must match.
 		also error
+		// not is an error the recorded error must not match.
+		not error
 	}{
-		{"typed handler error", typedTool, upstream, errUpstream, nil},
-		{"raw handler error", rawTool, upstream, errUpstream, nil},
-		{"refusal", typedTool, fmt.Errorf("%w: %w", errUpstream, fence.Refuse("no")), errUpstream, nil},
-		{"Error method panics", rawTool, panicError{payload: injection}, panicError{payload: injection}, nil},
+		{"typed handler error", typedTool, upstream, errUpstream, nil, nil},
+		{"raw handler error", rawTool, upstream, errUpstream, nil, nil},
+		{"refusal", typedTool, fmt.Errorf("%w: %w", errUpstream, fence.Refuse("no")), errUpstream, nil, nil},
+		{"Error method panics", rawTool, panicError{payload: injection}, panicError{payload: injection}, nil, nil},
 		{
 			"refusal with a failing detail", typedTool,
-			fmt.Errorf("%w: %w", errUpstream, fence.RefuseWith("no", failingDetail())), errUpstream, fence.ErrMarshal,
+			fmt.Errorf("%w: %w", errUpstream, fence.RefuseWith("no", failingDetail())), errUpstream, fence.ErrMarshal, nil,
 		},
+		{"nil pointer joined before an error", rawTool, errors.Join((*nilTrapError)(nil), upstream), errUpstream, nil, fence.ErrMarshal},
+		{
+			"wrapper above a nil pointer joined before an error", typedTool,
+			&chainError{text: injection, cause: errors.Join((*nilTrapError)(nil), upstream)}, errUpstream, nil, fence.ErrMarshal,
+		},
+		{"nil pointer as the error", rawTool, (*nilTrapError)(nil), fence.ErrMarshal, nil, nil},
+		// Nothing below the wrapper can be read, so the replacement is a
+		// MarshalError.
+		{"wrapper above a nil pointer, nothing readable", rawTool, fmt.Errorf("lookup: %w", (*nilTrapError)(nil)), fence.ErrMarshal, nil, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -615,8 +939,19 @@ func TestMiddlewareKeepsErrorForOuterMiddleware(t *testing.T) {
 			if !errors.Is(got, tt.is) {
 				t.Fatalf("GetError() = %v, want a match for %v", got, tt.is)
 			}
+			// errNotInChain forces a walk of the whole tree, which calls the Is
+			// method of every node, and a nil *nilTrapError in it panics.
+			if errors.Is(got, errNotInChain) {
+				t.Fatalf("GetError() = %v matches an error in no chain", got)
+			}
+			if trap, ok := errors.AsType[*nilTrapError](got); ok {
+				t.Fatalf("GetError() = %v holds a %T (%p), want a nil pointer skipped", got, trap, trap)
+			}
 			if tt.also != nil && !errors.Is(got, tt.also) {
 				t.Fatalf("GetError() = %v, want a match for %v", got, tt.also)
+			}
+			if tt.not != nil && errors.Is(got, tt.not) {
+				t.Fatalf("GetError() = %v, want no match for %v", got, tt.not)
 			}
 		})
 	}
@@ -665,6 +1000,9 @@ func TestMiddlewareJoinsDetailFailureOnce(t *testing.T) {
 		// A typed nil MarshalError in the chain is not the marshal error of the
 		// detail, so the detail's still has to be joined.
 		{"refusal after a typed nil MarshalError", errors.Join((*fence.MarshalError)(nil), refusal())},
+		// The replacement for the nil pointer is not the marshal error of the
+		// detail either.
+		{"refusal under a wrapper above a nil pointer", &chainError{text: injection, cause: errors.Join((*nilTrapError)(nil), refusal())}},
 	}
 	for _, tt := range tests {
 		for _, kind := range []toolKind{typedTool, rawTool} {
@@ -855,7 +1193,7 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 			name: "wrapped jsonrpc error", err: wrappedWire, message: f.Text(wrappedWire.Error()), keepsCode: true,
 		},
 		{
-			name: "typed nil refusal in the chain", message: f.Text(injection),
+			name: "typed nil refusal in the chain", message: "fence: cannot marshal *fence_test.chainError",
 			err: &chainError{text: injection, cause: (*fence.RefusalError)(nil)},
 		},
 		{
@@ -866,16 +1204,19 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 			message: fmt.Sprintf("fence: cannot marshal %T", (*jsonrpc.Error)(nil)),
 		},
 		{
-			name: "typed nil jsonrpc error in the chain", message: f.Text(injection),
+			name: "typed nil jsonrpc error in the chain", message: "fence: cannot marshal *fence_test.chainError",
 			err: &chainError{text: injection, cause: (*jsonrpc.Error)(nil)},
 		},
-		{name: "typed nil MarshalError in the chain", err: &chainError{text: injection, cause: (*fence.MarshalError)(nil)}, message: f.Text(injection)},
 		{
-			name: "typed nil jsonrpc error before a jsonrpc error", message: f.Text(injection), keepsCode: true,
+			name: "typed nil MarshalError in the chain", err: &chainError{text: injection, cause: (*fence.MarshalError)(nil)},
+			message: "fence: cannot marshal *fence_test.chainError",
+		},
+		{
+			name: "typed nil jsonrpc error before a jsonrpc error", message: f.Text("bad"), keepsCode: true,
 			err: &multiError{text: injection, causes: []error{(*jsonrpc.Error)(nil), wire}},
 		},
 		{
-			name: "typed nil jsonrpc error after a jsonrpc error", message: f.Text(injection), keepsCode: true,
+			name: "typed nil jsonrpc error after a jsonrpc error", message: f.Text("bad"), keepsCode: true,
 			err: &multiError{text: injection, causes: []error{wire, (*jsonrpc.Error)(nil)}},
 		},
 		{
@@ -883,6 +1224,7 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 			name: "As method giving a typed nil jsonrpc error before a jsonrpc error", message: f.Text(injection), keepsCode: true,
 			err: &multiError{text: injection, causes: []error{asError{}, wire}},
 		},
+		{name: "nil pointer at depth", err: atDepth(errors.New("other")), message: f.Text("other")},
 		{name: "Error method panics", err: panicError{payload: injection}, message: panicErrorText},
 	}
 }
@@ -951,6 +1293,7 @@ func TestMiddlewareKeepsOtherMethodErrorForOuterMiddleware(t *testing.T) {
 		recorded bool
 	}{
 		"plain error":                 {err: fmt.Errorf("upstream %s: %w", injection, errUpstream)},
+		"partly readable nil pointer": {err: errors.Join((*nilTrapError)(nil), fmt.Errorf("upstream %s: %w", injection, errUpstream))},
 		"wrapped refusal":             {err: fmt.Errorf("%w: %w", errUpstream, fence.Refuse("no"))},
 		"refusal with failing detail": {err: fmt.Errorf("%w: %w", errUpstream, fence.RefuseWith("no", failingDetail())), recorded: true},
 	}
@@ -962,6 +1305,15 @@ func TestMiddlewareKeepsOtherMethodErrorForOuterMiddleware(t *testing.T) {
 				s.AddReceivingMiddleware(rec.middleware)
 				addMethodHandlers(s, tc.err)
 				_ = mc.call(t, connect(t, s))
+				// errNotInChain forces a walk of the whole tree, which calls the Is
+				// method of every node, and a nil *nilTrapError in it panics.
+				got, _ := rec.seen(mc.name)
+				if errors.Is(got, errNotInChain) {
+					t.Fatalf("outer middleware saw %v, which matches an error in no chain", got)
+				}
+				if trap, ok := errors.AsType[*nilTrapError](got); ok {
+					t.Fatalf("outer middleware saw %v, which holds a %T (%p)", got, trap, trap)
+				}
 				if got, _ := rec.seen(mc.name); !errors.Is(got, errUpstream) {
 					t.Fatalf("outer middleware saw %v, want a match for %v", got, errUpstream)
 				}
@@ -1024,6 +1376,27 @@ func TestMiddlewareOtherMethodErrorHonorsAsMethod(t *testing.T) {
 			got, _ := rec.seen(mc.name)
 			if w, ok := errors.AsType[*jsonrpc.Error](got); !ok || w == nil || w.Code != wireCode {
 				t.Errorf("errors.AsType[*jsonrpc.Error](%T) = %v, %v, want the error the As method gives", got, w, ok)
+			}
+		})
+	}
+}
+
+// TestMiddlewareOtherMethodErrorSkipsNilFromAsMethod checks that the error of a
+// failed request does not hand out a typed nil pointer that an As method in the
+// handler's chain gave.
+func TestMiddlewareOtherMethodErrorSkipsNilFromAsMethod(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	handlerErr := &multiError{text: injection, causes: []error{asNilError{}}}
+	for _, mc := range methodCalls() {
+		t.Run(mc.name, func(t *testing.T) {
+			s := newServer(f, 1)
+			rec := &errorRecorder{}
+			s.AddReceivingMiddleware(rec.middleware)
+			addMethodHandlers(s, handlerErr)
+			_ = mc.call(t, connect(t, s))
+			got, _ := rec.seen(mc.name)
+			if u, ok := errors.AsType[unwrapper](got); ok {
+				t.Errorf("errors.AsType[unwrapper](%T) found %T %p, want nothing", got, u, u)
 			}
 		})
 	}

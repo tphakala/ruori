@@ -169,6 +169,16 @@ func (r *Registrar) Toolset(name string) *Registrar {
 // shared, so do not change them after the call. The copy of Meta is one level
 // deep.
 //
+// The error the handler returns goes through [fence.Inspectable] before go-sdk
+// reads it: go-sdk reads the text of a typed handler's error in SetError,
+// before any middleware runs and with no recover (go-sdk v1.9.1
+// mcp/server.go:450-455, mcp/protocol.go:409-412), so an error that holds a
+// nil pointer, such as an errors.Join with a nil *jsonrpc.Error, would take the
+// server down. Hooks and middleware see the inspected error. A result the
+// handler returns with an error recorded by SetError is not changed: a hook
+// sees that error as the handler set it, and only the fence middleware
+// inspects it.
+//
 // AddTool panics on a nil tool, a name that is not a valid MCP tool name (1 to
 // 128 bytes of ASCII letters, digits, "_", "-" and "."), a nil handler, a nil
 // or invalid class, nil annotations or annotations that do not fit the class
@@ -197,6 +207,8 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 		panic(fmt.Sprintf("policy: AddTool %q: duplicate tool name", t.Name))
 	}
 
+	h = inspectErrors(h)
+
 	tt := copyTool(t)
 	if reflect.TypeFor[In]() == reflect.TypeFor[any]() && tt.InputSchema == nil {
 		// The SDK would put a new *jsonschema.Schema here on every call
@@ -212,6 +224,19 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 	reg.tools[t.Name] = toolEntry{class: c, exposed: exposed}
 	if exposed {
 		reg.installers = append(reg.installers, func(s *mcp.Server) { mcp.AddTool(s, &tt, h) })
+	}
+}
+
+// inspectErrors returns h with its error passed through [fence.Inspectable].
+// go-sdk's typed wrapper reads the text of a handler's error in SetError before
+// any middleware runs (go-sdk v1.9.1 mcp/server.go:450-455,
+// mcp/protocol.go:409-412), and an error that holds a nil pointer, such as an
+// errors.Join with a nil *jsonrpc.Error, can panic there. The wrapper holds no
+// state, so every server Install adds the tool to shares it.
+func inspectErrors[In, Out any](h mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		res, out, err := h(ctx, req, in)
+		return res, out, fence.Inspectable(err)
 	}
 }
 

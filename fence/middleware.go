@@ -29,8 +29,8 @@ const (
 
 // fencedError is the error [Fence.Middleware] returns for a failed request that
 // is not a tools/call. Its text is what the client sees. Under errors.Is and
-// errors.As it matches what the handler's error matches, skipping nil pointers
-// in its chain (see chain), so go-sdk takes the wire code from the first
+// errors.As it matches what the inspected handler error matches (see
+// [Inspectable]), skipping nil pointers in its chain (see chain), so go-sdk takes the wire code from the first
 // non-nil *jsonrpc.Error and outer middleware still sees the chain. It has no
 // Unwrap method: go-sdk walks the returned error with errors.Is and errors.As
 // (go-sdk v1.9.1 internal/jsonrpc2/conn.go:724, messages.go:145-155), and
@@ -38,30 +38,12 @@ const (
 // (go-sdk v1.9.1 internal/jsonrpc2/wire.go:85-95), so a plain Unwrap would let go-sdk reach a
 // nil one.
 type fencedError struct {
+	tree
+
 	text string
-	err  error
 }
 
 func (e *fencedError) Error() string { return e.text }
-
-// Is reports whether target equals a non-nil error in the handler's chain, or
-// one of them says it matches target, as errors.Is does. errors.Is does not
-// call Is with a nil target.
-func (e *fencedError) Is(target error) bool {
-	canEqual := reflect.TypeOf(target).Comparable()
-	for x := range chain(e.err) {
-		if canEqual && x == target {
-			return true
-		}
-		if m, ok := x.(interface{ Is(error) bool }); ok && m.Is(target) {
-			return true
-		}
-	}
-	return false
-}
-
-// As finds the first error in the chain that target can hold; see assign.
-func (e *fencedError) As(target any) bool { return assign(e.err, target) }
 
 // Middleware returns receiving middleware that keeps upstream text out of a
 // client's view unfenced. Add it with (*mcp.Server).AddReceivingMiddleware;
@@ -86,27 +68,33 @@ func (e *fencedError) As(target any) bool { return assign(e.err, target) }
 //     does not make an error safe to return: its text still reaches the client
 //     and its model provider, so a transport error that holds a URL with a key
 //     is logged and answered with [Refuse] and a message the handler wrote.
-//   - An error that is a nil pointer becomes a [*MarshalError] for its type; the
-//     middleware does not call its Error method. For a typed handler, go-sdk
-//     reads the error's text itself before the middleware runs, unless it is a
-//     bare *jsonrpc.Error (see the next item), so a nil pointer reaches the
-//     middleware there only when its Error method is safe on a nil receiver, as
-//     those of [*RefusalError] and [*MarshalError] are.
+//   - An error that holds a nil pointer is read and recorded as [Inspectable]
+//     gives it: a nil pointer becomes a [*MarshalError] for its type, and
+//     otherwise the text comes only from the parts of the tree that hold no nil
+//     pointer, so a wrapper above one is not read. The middleware calls no
+//     method of a nil pointer and no Error method above one. For a typed
+//     handler, go-sdk reads the error's text before the middleware runs, unless
+//     it is a bare *jsonrpc.Error (see the next item), so this holds there only
+//     for a handler registered with policy.AddTool or one that returns
+//     Inspectable(err): a typed handler that returns a join holding a nil
+//     *jsonrpc.Error otherwise crashes go-sdk first (go-sdk v1.9.1
+//     internal/jsonrpc2/wire.go:85-87).
 //   - An error whose Error method panics becomes a [*MarshalError] for its
 //     type, when the middleware is the first to read the text. go-sdk reads the
 //     text of a typed handler's error itself, except a bare *jsonrpc.Error
 //     (go-sdk v1.9.1 mcp/server.go:450-452), in SetError (go-sdk v1.9.1
 //     mcp/protocol.go:409-415), before the middleware runs, and recovers
-//     nothing there (no recover in go-sdk v1.9.1 mcp/ or internal/jsonrpc2/), so a typed
-//     handler must not return such an error. That includes a chain whose Error
-//     text calls the Error method of a nil pointer that is not safe on a nil
-//     receiver, such as an errors.Join holding a nil *jsonrpc.Error, whose
-//     Error reads its receiver (go-sdk v1.9.1 internal/jsonrpc2/wire.go:85-87).
+//     nothing there (no recover in go-sdk v1.9.1 mcp/ or internal/jsonrpc2/), so
+//     a typed handler must not return such an error, whatever the reason its
+//     Error method panics for. [Inspectable] covers the nil pointers in a chain,
+//     not an Error method that panics on a value it holds.
 //   - An error result keeps a [*RefusalError] or [*MarshalError] recorded with
 //     SetError as the only text (the reason and the fenced detail for a
 //     [RefuseWith] error), and otherwise has each text block that is not a
 //     fence made by this package fenced, a block over f's body limit included.
-//     Other content types are left as they are.
+//     Other content types are left as they are. When the recorded error holds a
+//     nil pointer, the content is replaced as for a returned error: the client
+//     text comes from [Inspectable] of it, whatever content the result has.
 //   - A result with a fenced text block loses its structuredContent and the
 //     unfenced text block the SDK adds as a copy of it, so the data reaches the
 //     client once. An error result with no fenced block keeps the copy as text,
@@ -117,16 +105,19 @@ func (e *fencedError) As(target any) bool { return assign(e.err, target) }
 // For every other method a failed request gets the same error rules: a bare
 // *jsonrpc.Error passes, and any other error becomes an error that reads as
 // the refusal's own text or as the fenced error text. Under errors.Is and
-// errors.As that error matches what the original matches, skipping nil
-// pointers in its chain, so the wire code is the one the SDK takes from the
-// first non-nil *jsonrpc.Error there. It has no Unwrap method. For a
-// [RefuseWith] error the message is the reason, a line break and the fenced
-// detail. A successful result passes unchanged.
+// errors.As that error matches what the inspected original matches (see
+// [Inspectable]), skipping nil pointers in its chain, so the wire code is the
+// one the SDK takes from the first non-nil *jsonrpc.Error there. Its text is
+// built without calling Error on a node above a nil pointer. It has no Unwrap
+// method. For a [RefuseWith] error the message is the reason, a line break and
+// the fenced detail. A successful result passes unchanged.
 //
 // The error recorded with SetError on a result, and the error a failed request
-// matches, still hold the handler's error for middleware added later; when
-// the detail of a [RefuseWith] error cannot be marshaled, that error is joined
-// to the [*MarshalError]. Adding it twice is meant for one fence: with two
+// matches, are the handler's error for middleware added later, unless it holds
+// a nil pointer: then they are the [Inspectable] replacement, and
+// [errors.Unwrap] does not reach the handler's own error. When the detail of a
+// [RefuseWith] error cannot be marshaled, the recorded error is joined to the
+// [*MarshalError]. Adding it twice is meant for one fence: with two
 // different fences, the outer one renders the detail of a tools/call error with
 // its own fence, and a failed request keeps the message the inner one made.
 func (f *Fence) Middleware() mcp.Middleware {
@@ -177,7 +168,7 @@ func (f *Fence) requestError(err error) error {
 		return done
 	}
 	texts, kept := f.clientText(err)
-	return &fencedError{text: strings.Join(texts, "\n"), err: kept}
+	return &fencedError{text: strings.Join(texts, "\n"), tree: tree{kept}}
 }
 
 // bareWireError returns err when it is itself a non-nil *jsonrpc.Error, with no
@@ -197,22 +188,18 @@ func bareWireError(err error) (*jsonrpc.Error, bool) {
 
 // ownTexts returns the texts a client sees for the [*RefusalError] or
 // [*MarshalError] found in err's chain, and the error to record for server-side
-// logging; texts is nil when err holds neither and is not itself a nil pointer.
-// The search skips nil pointers in the chain with what they wrap, so a typed
-// nil does not hide a real error after it. An err that is itself a nil pointer
-// gives the text of a [*MarshalError] for its type, which is recorded in its
-// place; its Error method is not called. The texts are the own text of the
-// error found. For a [*RefusalError] with a detail they are its reason followed
-// by the detail fenced with f, which is always fenced, whatever the detail
-// holds. A detail that cannot be marshaled is left out, and its [*MarshalError]
-// is joined into the recorded error unless that error already holds a
-// [*MarshalError], so a second pass over a recorded error leaves it as it is.
+// logging; texts is nil when err holds neither. err must already be inspected
+// (see [Inspectable]), so it holds no nil pointer. The search skips a nil
+// pointer in the chain with what it wraps anyway. The texts are the own text of
+// the error found. For a [*RefusalError] with a detail they are its reason
+// followed by the detail fenced with f, which is always fenced, whatever the
+// detail holds. A detail that cannot be marshaled is left out, and its
+// [*MarshalError] is joined into the recorded error unless that error already
+// holds a [*MarshalError], so a second pass over a recorded error leaves it as
+// it is.
 func (f *Fence) ownTexts(err error) (texts []string, kept error) {
 	if err == nil {
 		return nil, nil
-	}
-	if isNilPointer(err) {
-		return unreadable(err)
 	}
 	if e, ok := find[*RefusalError](err); ok {
 		return f.refusalTexts(e, err)
@@ -240,12 +227,15 @@ func (f *Fence) refusalTexts(e *RefusalError, err error) (texts []string, kept e
 }
 
 // clientText returns the texts a client may see for err, and the error to
-// record for server-side logging: err itself, or a [*MarshalError] around it
-// when it is a nil pointer or its Error method panics, or err joined to the
+// record for server-side logging: [Inspectable] of err, or a [*MarshalError]
+// around that when its Error method panics, or that error joined to the
 // [*MarshalError] of a refusal detail (see ownTexts). The texts are the own
 // texts of a refusal or marshal error found in err, and the fenced Error text
 // otherwise.
 func (f *Fence) clientText(err error) (texts []string, kept error) {
+	if r := replacement(err); r != nil {
+		err = r
+	}
 	if own, recorded := f.ownTexts(err); own != nil {
 		return own, recorded
 	}
@@ -257,7 +247,8 @@ func (f *Fence) clientText(err error) (texts []string, kept error) {
 }
 
 // unreadable returns the text of a [*MarshalError] for the type of err, whose
-// text cannot be read, and that error as the one to record.
+// Error method panicked, and that error as the one to record. err holds no nil
+// pointer, so the cause is safe to inspect.
 func unreadable(err error) (texts []string, kept error) {
 	me := &MarshalError{Type: fmt.Sprintf("%T", err), err: err}
 	return []string{me.Error()}, me
@@ -273,11 +264,25 @@ func textContents(texts []string) []mcp.Content {
 }
 
 // errorResult returns a copy of the error result res with only fenced or own
-// text left, and no structuredContent.
+// text left, and no structuredContent. When the recorded error holds a nil
+// pointer, the text is the client text of its [Inspectable] replacement, which
+// is also the error the copy records.
 func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 	out := *res
 	out.StructuredContent = nil
-	if texts, kept := f.ownTexts(res.GetError()); texts != nil {
+	rec := res.GetError()
+	if r := replacement(rec); r != nil {
+		// The client text of an error that holds a nil pointer comes from the
+		// replacement even when the result has content of its own, as a recorded
+		// refusal replaces the content. For a typed handler that content is the
+		// error's own text, which reads the wrappers above the nil pointer
+		// (go-sdk v1.9.1 mcp/protocol.go:409-412).
+		texts, kept := f.clientText(r)
+		out.Content = textContents(texts)
+		out.SetError(kept)
+		return &out
+	}
+	if texts, kept := f.ownTexts(rec); texts != nil {
 		out.Content = textContents(texts)
 		out.SetError(kept)
 		return &out
