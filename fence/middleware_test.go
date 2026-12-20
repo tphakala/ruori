@@ -606,6 +606,15 @@ func inspectableCases() []inspectableCase {
 			text: "a\nb",
 		},
 		{
+			// Each child of the outer join holds a nil pointer and a readable part.
+			name: "nested joins that each hold a nil pointer",
+			err: errors.Join(
+				errors.Join((*nilTrapError)(nil), errors.New("a")),
+				errors.Join((*nilTrapError)(nil), errors.New("b")),
+			),
+			text: "a\nb",
+		},
+		{
 			name: "only parts whose Error method panics", err: errors.Join((*nilTrapError)(nil), panicError{payload: injection}),
 			text: "fence: cannot marshal *errors.joinError", marshal: true, cause: true,
 		},
