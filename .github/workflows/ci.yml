@@ -67,31 +67,6 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
-  # go.mod requires go-sdk v1.8.0, the floor consumers can rely on. This job
-  # runs the tests against the newest go-sdk release through a scratch copy
-  # of go.mod, so a break on a newer SDK shows up without moving the floor.
-  # The newest release runs here before anyone reviewed it, which is why this
-  # job reads no secrets.
-  sdk-latest:
-    name: Test with the newest go-sdk
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          check-latest: true
-      - name: Test against the newest go-sdk
-        run: |
-          cp go.mod go.sum "$RUNNER_TEMP/"
-          go get -modfile="$RUNNER_TEMP/go.mod" github.com/modelcontextprotocol/go-sdk@latest
-          grep go-sdk "$RUNNER_TEMP/go.mod"
-          go test -race -shuffle=on -modfile="$RUNNER_TEMP/go.mod" ./...
-
   lint:
     name: Lint
     runs-on: ubuntu-latest

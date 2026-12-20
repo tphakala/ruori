@@ -200,10 +200,10 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 	tt := copyTool(t)
 	if reflect.TypeFor[In]() == reflect.TypeFor[any]() && tt.InputSchema == nil {
 		// The SDK would put a new *jsonschema.Schema here on every call
-		// (go-sdk v1.8.0 mcp/server.go:369-371), and a schema cache stores each
-		// provided pointer (:574-577), so one entry would be added for every
+		// (go-sdk v1.9.1 mcp/server.go:392-394), and a schema cache stores each
+		// provided pointer (:599-603), so one entry would be added for every
 		// server Install is called for. A map is remarshaled each time and
-		// never stored (:557-561,574-577), and it lists as the same
+		// never stored (:582-586, :599-603), and it lists as the same
 		// {"type":"object"}.
 		tt.InputSchema = map[string]any{"type": "object"}
 	}
@@ -218,7 +218,7 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 // checkSchemas adds tool to the shadow server, which panics when the SDK
 // cannot derive the tool's schemas. The shadow server keeps the tool, so
 // [Registrar.Tools] can list it. The SDK copies the tool before it derives
-// (go-sdk v1.8.0 mcp/server.go:366), so the caller's tool is not changed.
+// (go-sdk v1.9.1 mcp/server.go:389), so the caller's tool is not changed.
 func checkSchemas[In, Out any](reg *registry, tool *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	if reg.shadow == nil {
 		reg.shadow = mcp.NewServer(&mcp.Implementation{Name: "ruori-policy-check", Version: "v0"},
@@ -331,7 +331,7 @@ func (r *Registrar) Finish() error {
 // through Install, so a call to it is refused either way. The seal checks
 // names only: a tool added to s under an exposed name replaces the registered
 // one, and the seal lets it through. It filters each page after the SDK has
-// cut the page (go-sdk v1.8.0 mcp/server.go:979-985), so a server with a small
+// cut the page (go-sdk v1.9.1 mcp/server.go:1040-1046), so a server with a small
 // [mcp.ServerOptions] PageSize can answer a page with fewer tools than the
 // page size, or none, together with a cursor; a client that follows cursors
 // sees the same set.
@@ -409,8 +409,8 @@ func stack(key stackKey, exposed map[string]Class, fenceMW mcp.Middleware, hooks
 	}
 }
 
-// The method names the seal acts on, from go-sdk v1.8.0 mcp/protocol.go:2322
-// and :2336.
+// The method names the seal acts on, from go-sdk v1.9.1 mcp/protocol.go:2412
+// and :2426.
 const (
 	methodCallTool  = "tools/call"
 	methodListTools = "tools/list"
@@ -438,8 +438,8 @@ func seal(exposed map[string]Class) mcp.Middleware {
 	}
 }
 
-// checkCall returns the SDK's unknown-tool error (go-sdk v1.8.0
-// mcp/server.go:1007-1011) for a call to a name outside exposed. A request that
+// checkCall returns the SDK's unknown-tool error (go-sdk v1.9.1
+// mcp/server.go:1068-1072) for a call to a name outside exposed. A request that
 // is not a call with params has no exposed name, so it is refused the same way.
 func checkCall(exposed map[string]Class, req mcp.Request) error {
 	name := ""

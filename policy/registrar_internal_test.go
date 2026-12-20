@@ -42,7 +42,7 @@ func TestInstallCallsIntoTheServerWithoutTheLock(t *testing.T) {
 			return &mcp.CallToolResult{}, nil, nil
 		})
 	// AddTool refuses an invalid name, but the SDK only logs one through the
-	// server's logger (go-sdk v1.8.0 mcp/server.go:316-318, v1.9.1 :339-341).
+	// server's logger (go-sdk v1.9.1 mcp/server.go:339-341).
 	// This installer adds such a tool, so the logger runs while Install adds
 	// the tools.
 	r.registry().installers = append(r.registry().installers, func(s *mcp.Server) {
@@ -166,10 +166,14 @@ func TestHookOutcomeNormalizesContent(t *testing.T) {
 	})
 	t.Run("a result that asks for input keeps nil Content", func(t *testing.T) {
 		t.Parallel()
-		own := &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"a": &mcp.ElicitParams{}}}
-		got, err := answer(t, own, nil)
-		if err != nil || got != mcp.Result(own) || own.Content != nil {
-			t.Errorf("got %+v, %v, want the same result with nil Content", got, err)
+		for name, own := range map[string]*mcp.CallToolResult{
+			"input requests": {InputRequests: mcp.InputRequestMap{"a": &mcp.ElicitParams{}}},
+			"request state":  {RequestState: "s"},
+		} {
+			got, err := answer(t, own, nil)
+			if err != nil || got != mcp.Result(own) || own.Content != nil {
+				t.Errorf("%s: got %+v, %v, want the same result with nil Content", name, got, err)
+			}
 		}
 	})
 	t.Run("a result that comes with an error is returned as it is", func(t *testing.T) {

@@ -12,9 +12,6 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps
-    ignore:
-      # The go-sdk requirement is a deliberate floor (docs/plan.md); raising it is a decision, not a routine bump.
-      - dependency-name: "github.com/modelcontextprotocol/go-sdk"
     groups:
       go-minor-patch:
         update-types:

@@ -84,7 +84,7 @@ The golden file lists each tool's name, title, description, annotations and sche
 ## Requirements
 
 - Go 1.27.
-- go-sdk v1.8.0 or newer. v1.8.0 is the floor: it is the lowest version any consumer runs, and every API the v0.1.0 packages use exists there.
+- The go-sdk version that `go.mod` requires; older go-sdk versions are not supported.
 
 ## License
 
