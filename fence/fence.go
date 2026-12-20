@@ -26,6 +26,12 @@
 // built with [RefuseWith] reaches the client as its reason followed by its
 // detail, which the middleware fences. It also removes the structuredContent
 // copy the SDK adds next to a fenced result.
+//
+// A handler error can hold a nil pointer, such as an errors.Join with a nil
+// *jsonrpc.Error, whose methods dereference their receiver. [Inspectable]
+// returns an error that is safe to read and inspect. policy.AddTool applies it
+// to every typed tool handler; a typed handler added with mcp.AddTool should
+// return Inspectable(err).
 package fence
 
 import (

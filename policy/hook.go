@@ -33,15 +33,21 @@ type CallInfo struct {
 // exposed tool under this call's info. Pass next the hook's own ctx.
 //
 // What next returns: an error a typed handler returns arrives as an error
-// result whose GetError returns it (a fence.Refuse error included), with its
-// text not yet fenced; an error from a handler added with [mcp.Server.AddTool]
-// arrives as err with no result (go-sdk v1.9.1 mcp/server.go:1074-1088); an
-// argument a typed handler's SDK wrapper rejects arrives as an error result,
-// and the handler did not run. The error is non-nil for a bare
-// *jsonrpc.Error from the handler or the SDK, and for a failure the SDK returns as an error, such as an
-// output that does not match the tool's output schema. A success result is the
-// one the SDK built, with structuredContent and its JSON text copy when the
-// tool has an output type. The result is never nil when the error is nil.
+// result whose GetError returns it (a fence.Refuse error included), or, for a
+// handler registered with [AddTool], [fence.Inspectable] of it when it holds a
+// nil pointer, with its text not yet fenced; an error a handler records on a result it returns with SetError
+// arrives as the handler set it; an error from a handler added with
+// [mcp.Server.AddTool] arrives as err with no result (go-sdk v1.9.1
+// mcp/server.go:1074-1088); an argument a typed handler's SDK wrapper rejects
+// arrives as an error result, and the handler did not run. The error is
+// non-nil for a bare non-nil *jsonrpc.Error from the handler or the SDK (from a
+// typed handler registered with [AddTool] a nil one arrives as an error result
+// recording a [*fence.MarshalError]; a handler AddTool does not wrap passes it
+// on as returned, go-sdk v1.9.1 mcp/server.go:450-452, :1074-1088), and for a
+// failure the SDK returns as an error, such as an output that does not match
+// the tool's output schema. A success result is the one the SDK built, with
+// structuredContent and its JSON text copy when the tool has an output type.
+// The result is never nil when the error is nil.
 //
 // What the client sees of a hook's return follows the fence rules for a
 // handler's: a fence.Refuse error is the server's own text, unfenced, and a
@@ -52,7 +58,7 @@ type CallInfo struct {
 // by clearing IsError. A nil result with a nil error becomes an empty result.
 // A text item added to an error result that records a refusal with SetError,
 // as the SDK does for a typed handler's error, is lost: the refusal's own
-// texts replace the whole content (fence/middleware.go:237-238).
+// texts replace the whole content (see errorResult in fence/middleware.go).
 //
 // The result next returns can be the handler's own value, so copy it before
 // changing it, as the fence does. A shallow copy keeps the error the result
