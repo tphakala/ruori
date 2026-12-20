@@ -85,8 +85,8 @@ The guarded `next`. Every `next` handed to a hook, not only the innermost, check
 
 What `next` returns, checked against go-sdk v1.9.1:
 
-- a typed handler's error arrives as an error result whose `GetError` returns it, or `fence.Inspectable` of it when it holds a nil pointer, with the text not yet fenced; a `fence.Refuse` error is the same, with a `*fence.RefusalError` as the recorded error; a plain error from a handler added with `Server.AddTool` arrives as the error with no result (go-sdk v1.9.1 `mcp/server.go:1074-1088`);
-- a bare non-nil `*jsonrpc.Error` from a handler arrives as a nil result and that error; a nil one arrives as an error result recording a `*fence.MarshalError`;
+- a typed handler's error arrives as an error result whose `GetError` returns it, or, for a handler registered with `AddTool`, `fence.Inspectable` of it when it holds a nil pointer, with the text not yet fenced; a `fence.Refuse` error is the same, with a `*fence.RefusalError` as the recorded error; a plain error from a handler added with `Server.AddTool` arrives as the error with no result (go-sdk v1.9.1 `mcp/server.go:1074-1088`);
+- a bare non-nil `*jsonrpc.Error` from a handler arrives as a nil result and that error; from a typed handler registered with `AddTool` a nil one arrives as an error result recording a `*fence.MarshalError`; a handler `AddTool` does not wrap passes it on as returned, an error holding a nil pointer (go-sdk v1.9.1 `mcp/server.go:450-452`, `:1074-1088`);
 - an argument the SDK rejects arrives as an error result and the handler does not run;
 - a result is never nil when the error is nil: go-sdk replaces a raw handler's nil result with an empty one (go-sdk v1.9.1 `mcp/server.go:1076-1078`). A result of another type is an error.
 
