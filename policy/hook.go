@@ -180,9 +180,9 @@ func innermost(next mcp.MethodHandler) mcp.ToolHandler {
 
 // hookOutcome turns what the hooks returned into what the fence middleware
 // sees: an error with no result is a nil result interface, not a typed nil, a
-// nil result is an empty one, and a result with nil Content, which would
-// marshal as null, gets an empty list unless it asks for input, which go-sdk
-// decides by InputRequests or RequestState being set (go-sdk v1.9.1
+// nil result is an empty one, and a result with nil Content and no error, which
+// would marshal as null, gets an empty list unless it asks for input, which
+// go-sdk decides by InputRequests or RequestState being set (go-sdk v1.9.1
 // mcp/mrtr.go:43-45).
 func hookOutcome(res *mcp.CallToolResult, err error) (mcp.Result, error) {
 	switch {

@@ -88,7 +88,7 @@ What `next` returns, checked against go-sdk v1.9.1:
 - an argument the SDK rejects arrives as an error result and the handler does not run;
 - a result is never nil when the error is nil: go-sdk replaces a raw handler's nil result with an empty one (go-sdk v1.9.1 `mcp/server.go:1076-1078`). A result of another type is an error.
 
-What a client sees of a hook's return follows the fence rules. A text item a hook adds to a successful result is left as written. A nil result with a nil error becomes an empty result, and a result with nil `Content` gets an empty list, so no `"content": null` is sent.
+What a client sees of a hook's return follows the fence rules. A text item a hook adds to a successful result is left as written. A nil result with a nil error becomes an empty result, and a result with nil `Content` and no error gets an empty list, so no `"content": null` is sent; a result that asks for input keeps nil `Content` (see Multi round-trip).
 
 Copying results. `next` can return the handler's own value, so a hook copies before it changes it, as the fence does. A shallow copy keeps the error the result recorded with `SetError`, and the fence decides an error result's text from that error: a copy of a refused result keeps only the refusal's own texts, so a text item a hook appends to an error result that records a `fence.Refuse` or `fence.RefuseWith` error is replaced by them (the SDK records the error of a typed handler this way). To replace an error result's text, a hook builds a new result or returns an error. A hook that clears `IsError` on a handler's error result sends that result's text unfenced.
 
