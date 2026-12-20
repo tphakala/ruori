@@ -18,19 +18,25 @@ var (
 // only the Go type, never the value or the cause, because the cause can quote
 // the rejected value (a json.Number holding text, for one), and an error
 // returned from a handler reaches the client unfenced. [Fence.Middleware] also
-// builds one for a handler error whose Error method panicked, when it is the
-// first to read the text: go-sdk reads a typed handler's error text itself,
-// before the middleware runs. It records one too, joined to the handler's
-// error, when the detail of a [RefuseWith] error cannot be marshaled. Unwrap
-// returns the underlying error for server-side logging only.
+// builds one for a handler error that is a nil pointer, without calling its
+// Error method, and for one whose Error method panicked when it is the first to
+// read the text: go-sdk reads a typed handler's error text itself, before the
+// middleware runs. It records one too, joined to the handler's error, when the
+// detail of a [RefuseWith] error cannot be marshaled. Unwrap returns the
+// underlying error for server-side logging only.
 type MarshalError struct {
 	// Type is the Go type of the value, as printed by %T.
 	Type string
 	err  error
 }
 
-// Error returns "fence: cannot marshal <Type>".
-func (e *MarshalError) Error() string { return "fence: cannot marshal " + e.Type }
+// Error returns "fence: cannot marshal <Type>", or "<nil>" for a nil receiver.
+func (e *MarshalError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return "fence: cannot marshal " + e.Type
+}
 
 // Unwrap returns the underlying error: the json.Marshal error, the panic marker
 // for an Error method that panicked, or, from [Fence.Middleware], the handler's
@@ -85,5 +91,11 @@ func RefuseWith(reason string, detail any) error {
 	return &RefusalError{msg: reason, detail: detail}
 }
 
-// Error returns the reason given to [Refuse] or [RefuseWith], never the detail.
-func (e *RefusalError) Error() string { return e.msg }
+// Error returns the reason given to [Refuse] or [RefuseWith], never the detail,
+// or "<nil>" for a nil receiver.
+func (e *RefusalError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return e.msg
+}

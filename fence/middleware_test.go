@@ -39,6 +39,55 @@ func (e *chainError) Error() string { return e.text }
 
 func (e *chainError) Unwrap() error { return e.cause }
 
+// multiError is chainError with several causes: a safe Error method and
+// Unwrap() []error. It puts a typed nil *jsonrpc.Error in a joined chain
+// without anything calling that error's Error method, which dereferences its
+// receiver (internal/jsonrpc2/wire.go:85-87, go-sdk v1.8.0).
+type multiError struct {
+	text   string
+	causes []error
+}
+
+func (e *multiError) Error() string { return e.text }
+
+func (e *multiError) Unwrap() []error { return e.causes }
+
+// timeoutError is a value-type error with a Timeout method, for matching
+// through an interface target.
+type timeoutError struct{}
+
+func (timeoutError) Error() string { return "timed out" }
+
+func (timeoutError) Timeout() bool { return true }
+
+// aliasError matches errAliased through an Is method, not by equality.
+type aliasError struct{}
+
+func (aliasError) Error() string { return "alias" }
+
+func (aliasError) Is(target error) bool { return target == errAliased }
+
+var errAliased = errors.New("aliased")
+
+type timeouter interface {
+	error
+	Timeout() bool
+}
+
+// asError has an As method that hands out a *jsonrpc.Error target: the value
+// held in wire, which can be a typed nil one.
+type asError struct{ wire *jsonrpc.Error }
+
+func (asError) Error() string { return "as error" }
+
+func (e asError) As(target any) bool {
+	p, ok := target.(**jsonrpc.Error)
+	if ok {
+		*p = e.wire
+	}
+	return ok
+}
+
 // rpcFailure is a protocol error as the client sees it.
 type rpcFailure struct {
 	Code    int64
@@ -361,6 +410,25 @@ func handlerErrorCases(f *fence.Fence) []callCase {
 			result: failWith((*fence.RefusalError)(nil)), want: errText("fence: cannot marshal *fence.RefusalError"),
 		},
 		{
+			name: "typed nil refusal joined before a refusal", kind: typedTool,
+			result: failWith(errors.Join((*fence.RefusalError)(nil), fence.Refuse("not allowed"))),
+			want:   errText("not allowed"),
+		},
+		{
+			name: "typed nil MarshalError joined before a MarshalError", kind: typedTool,
+			result: failWith(errors.Join((*fence.MarshalError)(nil), &fence.MarshalError{Type: "x.T"})),
+			want:   errText("fence: cannot marshal x.T"),
+		},
+		{
+			name: "raw typed nil wrapper before a refusal", kind: rawTool,
+			result: failWith(&multiError{text: injection, causes: []error{(*chainError)(nil), fence.Refuse("not allowed")}}),
+			want:   errText("not allowed"),
+		},
+		{
+			name: "typed nil refusal as the error", kind: typedTool,
+			result: failWith((*fence.RefusalError)(nil)), want: errText("fence: cannot marshal *fence.RefusalError"),
+		},
+		{
 			name: "raw Error method panics", kind: rawTool,
 			result: failWith(panicError{payload: injection}), want: errText(panicErrorText),
 		},
@@ -564,23 +632,56 @@ func TestRefuseWithWithoutMiddleware(t *testing.T) {
 	}
 }
 
+// TestErrorTextOfNilReceiver pins the text of the two error types for a nil
+// receiver, which go-sdk can read from a typed handler's joined error.
+func TestErrorTextOfNilReceiver(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"RefusalError", (*fence.RefusalError)(nil)},
+		{"MarshalError", (*fence.MarshalError)(nil)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.err.Error(); got != "<nil>" {
+				t.Fatalf("Error() = %q, want %q", got, "<nil>")
+			}
+		})
+	}
+}
+
 // TestMiddlewareJoinsDetailFailureOnce checks that a second pass over an error
 // result whose refusal detail failed to marshal leaves the recorded error as the
 // first pass made it.
 func TestMiddlewareJoinsDetailFailureOnce(t *testing.T) {
 	f := fence.MustNew("svc", "")
-	for _, kind := range []toolKind{typedTool, rawTool} {
-		s := newServer(f, 2)
-		rec := &errorRecorder{}
-		s.AddReceivingMiddleware(rec.middleware)
-		addTool(s, kind, failWith(fence.RefuseWith(refusalReason, failingDetail())))
-		_ = callOutcome(t, connect(t, s), nil)
-		_, got := rec.seen("tools/call")
-		if !errors.Is(got, fence.ErrMarshal) {
-			t.Fatalf("kind %d: GetError() = %v, want a match for ErrMarshal", kind, got)
-		}
-		if n := strings.Count(got.Error(), "fence: cannot marshal"); n != 1 {
-			t.Fatalf("kind %d: GetError() = %q holds %d marshal errors, want 1", kind, got, n)
+	refusal := func() error { return fence.RefuseWith(refusalReason, failingDetail()) }
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"refusal", refusal()},
+		// A typed nil MarshalError in the chain is not the marshal error of the
+		// detail, so the detail's still has to be joined.
+		{"refusal after a typed nil MarshalError", errors.Join((*fence.MarshalError)(nil), refusal())},
+	}
+	for _, tt := range tests {
+		for _, kind := range []toolKind{typedTool, rawTool} {
+			t.Run(fmt.Sprintf("%s kind %d", tt.name, kind), func(t *testing.T) {
+				s := newServer(f, 2)
+				rec := &errorRecorder{}
+				s.AddReceivingMiddleware(rec.middleware)
+				addTool(s, kind, failWith(tt.err))
+				_ = callOutcome(t, connect(t, s), nil)
+				_, got := rec.seen("tools/call")
+				if !errors.Is(got, fence.ErrMarshal) {
+					t.Fatalf("GetError() = %v, want a match for ErrMarshal", got)
+				}
+				if n := strings.Count(got.Error(), "fence: cannot marshal"); n != 1 {
+					t.Fatalf("GetError() = %q holds %d marshal errors, want 1", got, n)
+				}
+			})
 		}
 	}
 }
@@ -754,8 +855,8 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 		{name: "MarshalError", err: marshalErr, message: "fence: cannot marshal json.Number"},
 		{name: "jsonrpc error", err: wire, message: "bad", keepsCode: true},
 		{
-			// The fenced wrapper unwraps to the upstream error, so the wire
-			// still carries the upstream code.
+			// The fenced error matches the upstream error under errors.As, so the
+			// wire still carries the upstream code.
 			name: "wrapped jsonrpc error", err: wrappedWire, message: f.Text(wrappedWire.Error()), keepsCode: true,
 		},
 		{
@@ -764,7 +865,8 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 		},
 		{
 			// go-sdk reads the code of a wire error found in the chain and would
-			// dereference a nil one, so the wrapper must not expose it.
+			// dereference a nil one, so the error the middleware returns must not
+			// let it find one.
 			name: "typed nil jsonrpc error as the error", err: (*jsonrpc.Error)(nil),
 			message: fmt.Sprintf("fence: cannot marshal %T", (*jsonrpc.Error)(nil)),
 		},
@@ -773,6 +875,19 @@ func methodErrorCases(f *fence.Fence) []methodCase {
 			err: &chainError{text: injection, cause: (*jsonrpc.Error)(nil)},
 		},
 		{name: "typed nil MarshalError in the chain", err: &chainError{text: injection, cause: (*fence.MarshalError)(nil)}, message: f.Text(injection)},
+		{
+			name: "typed nil jsonrpc error before a jsonrpc error", message: f.Text(injection), keepsCode: true,
+			err: &multiError{text: injection, causes: []error{(*jsonrpc.Error)(nil), wire}},
+		},
+		{
+			name: "typed nil jsonrpc error after a jsonrpc error", message: f.Text(injection), keepsCode: true,
+			err: &multiError{text: injection, causes: []error{wire, (*jsonrpc.Error)(nil)}},
+		},
+		{
+			// An As method that hands go-sdk a typed nil is not a match.
+			name: "As method giving a typed nil jsonrpc error before a jsonrpc error", message: f.Text(injection), keepsCode: true,
+			err: &multiError{text: injection, causes: []error{asError{}, wire}},
+		},
 		{name: "Error method panics", err: panicError{payload: injection}, message: panicErrorText},
 	}
 }
@@ -861,6 +976,61 @@ func TestMiddlewareKeepsOtherMethodErrorForOuterMiddleware(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestMiddlewareOtherMethodErrorMatchesHandlerChain checks that outer
+// middleware can match through the error of a failed request what it could
+// match on the handler's error, apart from the typed nil pointer in the chain.
+func TestMiddlewareOtherMethodErrorMatchesHandlerChain(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	handlerErr := &multiError{text: injection, causes: []error{
+		(*jsonrpc.Error)(nil), fmt.Errorf("upstream: %w", errUpstream), timeoutError{}, aliasError{},
+	}}
+	for _, mc := range methodCalls() {
+		t.Run(mc.name, func(t *testing.T) {
+			s := newServer(f, 1)
+			rec := &errorRecorder{}
+			s.AddReceivingMiddleware(rec.middleware)
+			addMethodHandlers(s, handlerErr)
+			_ = mc.call(t, connect(t, s))
+			got, _ := rec.seen(mc.name)
+			if !errors.Is(got, errUpstream) {
+				t.Errorf("errors.Is(%T, errUpstream) = false", got)
+			}
+			if !errors.Is(got, errAliased) {
+				t.Errorf("errors.Is(%T, errAliased) = false", got)
+			}
+			if _, ok := errors.AsType[timeouter](got); !ok {
+				t.Errorf("errors.AsType[timeouter](%T) found nothing", got)
+			}
+			if _, ok := errors.AsType[timeoutError](got); !ok {
+				t.Errorf("errors.AsType[timeoutError](%T) found nothing", got)
+			}
+			if w, ok := errors.AsType[*jsonrpc.Error](got); ok {
+				t.Errorf("errors.AsType[*jsonrpc.Error](%T) = %p, want nothing", got, w)
+			}
+		})
+	}
+}
+
+// TestMiddlewareOtherMethodErrorHonorsAsMethod checks that an As method in the
+// handler's chain still answers errors.As on the error of a failed request.
+func TestMiddlewareOtherMethodErrorHonorsAsMethod(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	handlerErr := &multiError{text: injection, causes: []error{asError{wire: &jsonrpc.Error{Code: wireCode}}}}
+	for _, mc := range methodCalls() {
+		t.Run(mc.name, func(t *testing.T) {
+			s := newServer(f, 1)
+			rec := &errorRecorder{}
+			s.AddReceivingMiddleware(rec.middleware)
+			addMethodHandlers(s, handlerErr)
+			_ = mc.call(t, connect(t, s))
+			got, _ := rec.seen(mc.name)
+			if w, ok := errors.AsType[*jsonrpc.Error](got); !ok || w == nil || w.Code != wireCode {
+				t.Errorf("errors.AsType[*jsonrpc.Error](%T) = %v, %v, want the error the As method gives", got, w, ok)
+			}
+		})
 	}
 }
 
