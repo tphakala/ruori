@@ -646,13 +646,14 @@ type fieldError struct{ msg string }
 
 func (e *fieldError) Error() string { return e.msg }
 
-// panicError is an error value whose Error method dereferences a nil pointer.
-type panicError struct {
-	payload string
-	inner   *fieldError
-}
+// panicError is an error value whose Error method panics, as one with a nil
+// field behind it would. The panic value is the payload, so the checks that the
+// payload stays out of the client's view cover the panic value too. It calls
+// panic instead of dereferencing nil, because on Windows that fault can crash
+// the runtime instead of panicking (see docs/design/fence.md).
+type panicError struct{ payload string }
 
-func (e panicError) Error() string { return e.inner.msg }
+func (e panicError) Error() string { panic(e.payload) }
 
 // jsonError is an error that marshals itself.
 type jsonError struct{}

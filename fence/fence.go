@@ -232,7 +232,9 @@ func errorText(v any) (data any, ok bool) {
 
 // errorString returns e.Error(). ok is false, and the text empty, when the
 // Error method panicked: a handler error can be a value whose Error method
-// dereferences a nil field, and reading it must not take the server down.
+// dereferences a nil field, and reading it must not take the server down. On
+// Windows a nil dereference is not always a panic and can still end the
+// process; see docs/design/fence.md.
 func errorString(e error) (text string, ok bool) {
 	defer func() {
 		if !ok {

@@ -13,6 +13,7 @@ Shared Go library for Model Context Protocol servers built on `github.com/modelc
 - The go-sdk requirement is a floor (v1.8.0). Raise it only with a decision recorded in `docs/plan.md`; dependabot ignores it.
 - Never import `github.com/google/jsonschema-go` or any other module directly, tests included, because `go mod tidy` would make it a direct requirement.
 - Helpers taking `testing.TB` name the parameter `tb` (thelper).
+- Tests never dereference a nil pointer on purpose, not even under `recover`: on Windows that fault can crash the runtime instead of panicking (tphakala/ruori#21). A test that needs a method to panic calls `panic`.
 
 ## Commands
 
