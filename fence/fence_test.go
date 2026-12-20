@@ -650,8 +650,7 @@ func (e *fieldError) Error() string { return e.msg }
 // field behind it would. The panic value is the payload, so the checks that the
 // payload stays out of the client's view cover the panic value too. It calls
 // panic instead of dereferencing nil, because on Windows that fault can crash
-// the runtime instead of panicking (see the recover paragraph in
-// docs/design/fence.md).
+// the runtime instead of panicking (see docs/design/fence.md).
 type panicError struct{ payload string }
 
 func (e panicError) Error() string { panic(e.payload) }
