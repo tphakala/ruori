@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,7 @@ func TestValues(t *testing.T) {
 		{"Parse", "10.0.0", netip.Addr{}, "X: want an IP address"},
 		{"List", " ", []string(nil), ""},
 		{"List", "a, b c ,d", []string{"a", "b c", "d"}, ""},
+		{"List", "a, ,b", []string(nil), "X: entry 2 is empty"},
 		{"List", "a,,b,", []string(nil), "X: entry 2 is empty\nX: entry 4 is empty"},
 		{"ParseList", "", []string(nil), ""},
 		{"ParseList", "a,b", []string{"A", "B"}, ""},
@@ -324,6 +326,12 @@ func TestReadProblemNamesTheCause(t *testing.T) {
 	if !slices.Equal(got, []string{want}) {
 		t.Errorf("got %q, want %q", got, want)
 	}
+
+	// A directory opens but cannot be read. The cause differs between systems.
+	got = problems(t, map[string]string{"X_FILE": t.TempDir()}, func(e *envconfig.Env) { e.Secret("X") })
+	if len(got) != 1 || !strings.HasPrefix(got[0], "X_FILE: cannot read the file: ") {
+		t.Errorf("directory: got %q", got)
+	}
 }
 
 func TestMisusePanics(t *testing.T) {
@@ -348,6 +356,8 @@ func TestMisusePanics(t *testing.T) {
 		"Int range":         {in(func(e *envconfig.Env) { e.Int("X", 0, 2, 1) }), `envconfig: Int("X"): range 2 to 1 is empty`},
 		"OneOf nothing":     {in(func(e *envconfig.Env) { e.OneOf("X", "") }), `envconfig: OneOf("X"): no allowed value`},
 		"Parse nil":         {in(func(e *envconfig.Env) { e.Parse[int]("X", 0, "w", nil) }), `envconfig: Parse("X"): empty want or nil parse`},
+		"Parse want":        {in(func(e *envconfig.Env) { e.Parse("X", 0, "", strconv.Atoi) }), `envconfig: Parse("X"): empty want or nil parse`},
+		"ParseList nil":     {in(func(e *envconfig.Env) { e.ParseList[int]("X", "w", nil) }), `envconfig: ParseList("X"): empty want or nil parse`},
 		"ParseList want":    {in(func(e *envconfig.Env) { e.ParseList("X", "", netip.ParseAddr) }), `envconfig: ParseList("X"): empty want or nil parse`},
 	}
 	for name, tt := range tests {
