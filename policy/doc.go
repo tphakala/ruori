@@ -2,7 +2,8 @@
 //
 // A server registers every tool with a [Class] and annotations that fit it
 // (see [Check]), under a [Policy] that names the enabled classes, toolsets and
-// allow and deny lists. The annotation presets [AnnotateRead],
+// allow and deny lists. A class made by [Custom] can require annotation hints
+// of its tools. The annotation presets [AnnotateRead],
 // [AnnotateCreate], [AnnotateIdempotentCreate], [AnnotateUpdate],
 // [AnnotateNonIdempotentUpdate] and [AnnotateDelete] build annotations that fit
 // the classes, and [Access] maps a server's access setting onto the
@@ -11,6 +12,7 @@
 // A [Registrar] holds no server. The sequence is [NewRegistrar], [AddTool] for
 // every tool, [Registrar.Use] for each call hook, [Registrar.Finish] (which
 // validates the policy against the full tool set and returns every unknown
+// name and every tool whose class disagrees with the policy's class of the same
 // name), then [Registrar.Exposed] and [Registrar.IsExposed] to build the
 // server's instructions and prompt list, then [mcp.NewServer] and
 // [Registrar.Install] for each server. Only exposed

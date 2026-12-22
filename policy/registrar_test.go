@@ -720,9 +720,8 @@ func wantOriginalTool(t *testing.T, got *mcp.Tool) {
 
 func TestCustomClassIsEnabledByIdentity(t *testing.T) {
 	t.Parallel()
-	// Only operate (on the write base) is listed. A class with the same name on
-	// another base, and a class with another name on the same base, are not.
-	sameNameOtherBase := policy.Custom("operate", policy.Delete)
+	// Only operate (on the write base) is listed. A class with another name on
+	// the same base is not.
 	otherNameSameBase := policy.Custom("apply", policy.Write)
 	r := newRegistrar(t, &policy.Policy{Classes: []policy.Class{policy.Read, operate}})
 	c := calls{}
@@ -732,7 +731,6 @@ func TestCustomClassIsEnabledByIdentity(t *testing.T) {
 		ann   *mcp.ToolAnnotations
 	}{
 		{"op_listed", operate, policy.AnnotateUpdate("t")},
-		{"op_other_base", sameNameOtherBase, policy.AnnotateDelete("t")},
 		{"op_other_name", otherNameSameBase, policy.AnnotateUpdate("t")},
 	} {
 		policy.AddTool(r, d.class, fixtureTool(d.name, d.ann), c.handlerFor(d.name))
@@ -742,6 +740,72 @@ func TestCustomClassIsEnabledByIdentity(t *testing.T) {
 	}
 	if got, want := r.Exposed(), []string{"op_listed"}; !slices.Equal(got, want) {
 		t.Errorf("Exposed() = %v, want %v", got, want)
+	}
+}
+
+// A tool whose class has the name of a policy class but another definition
+// would be hidden without a word, so Finish reports it.
+func TestFinishRejectsAnotherDefinitionOfAPolicyClass(t *testing.T) {
+	t.Parallel()
+	listed := policy.Custom("local_file", policy.Write, policy.NonDestructive)
+	register := func(r *policy.Registrar) {
+		for _, d := range []struct {
+			name  string
+			class policy.Class
+			ann   *mcp.ToolAnnotations
+		}{
+			{"save_listed", listed, policy.AnnotateIdempotentCreate("t")},
+			{"save_without_hints", policy.Custom("local_file", policy.Write), policy.AnnotateIdempotentCreate("t")},
+			{"save_on_delete", policy.Custom("local_file", policy.Delete), policy.AnnotateDelete("t")},
+		} {
+			policy.AddTool(r, d.class, fixtureTool(d.name, d.ann), calls{}.handlerFor(d.name))
+		}
+	}
+
+	r := newRegistrar(t, &policy.Policy{Classes: []policy.Class{policy.Read, listed}})
+	register(r)
+	err := r.Finish()
+	if err == nil {
+		t.Fatal("Finish = nil, want an error for the two other definitions")
+	}
+	const has = "has base write with DestructiveHint false"
+	want := []string{
+		`policy: tool "save_on_delete" has class local_file with base delete, but the policy's class of that name ` + has,
+		`policy: tool "save_without_hints" has class local_file with base write, but the policy's class of that name ` + has,
+	}
+	if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
+		t.Errorf("Finish = %q, want %q", got, want)
+	}
+	if errors.Is(err, policy.ErrUnknownTool) || errors.Is(err, policy.ErrUnknownToolset) {
+		t.Errorf("Finish = %v, want an error that matches neither sentinel", err)
+	}
+
+	// A policy that does not list the class has nothing to disagree with.
+	r = newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	register(r)
+	if err := r.Finish(); err != nil {
+		t.Errorf("Finish under a policy without the class = %v, want nil", err)
+	}
+}
+
+func TestRequiredHintPanicsUnderEveryPolicy(t *testing.T) {
+	t.Parallel()
+	local := policy.Custom("local_file", policy.Write, policy.NonDestructive)
+	for name, classes := range map[string][]policy.Class{
+		"the policy hides the class": {policy.Read},
+		"the policy lists the class": {policy.Read, local},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRegistrar(t, &policy.Policy{Classes: classes})
+			add := func(ann *mcp.ToolAnnotations) {
+				policy.AddTool(r, local, fixtureTool("save", ann), calls{}.handlerFor("save"))
+			}
+			mustPanic(t, `policy: AddTool "save": policy: class local_file needs DestructiveHint false`, func() {
+				add(policy.AnnotateUpdate("t"))
+			})
+			add(policy.AnnotateIdempotentCreate("t"))
+		})
 	}
 }
 

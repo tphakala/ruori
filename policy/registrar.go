@@ -282,10 +282,12 @@ func copyTool(t *mcp.Tool) mcp.Tool {
 // Finish validates the policy's Allow, Deny and Toolsets against everything
 // that was registered, and freezes the registrar: [AddTool],
 // [Registrar.Toolset] and [Registrar.Use] panic afterwards. The error joins
-// every Allow or Deny name that no tool has ([ErrUnknownTool]) and every toolset
-// that no [Registrar.Toolset] call declared ([ErrUnknownToolset]), so one run
-// shows every typo. Later calls return the same result. A policy that exposes
-// no tool is not an error.
+// every Allow or Deny name that no tool has ([ErrUnknownTool]), every toolset
+// that no [Registrar.Toolset] call declared ([ErrUnknownToolset]), and every
+// tool whose class has the name of a policy class but another base or other
+// required hints, which would otherwise be hidden without a word, so one run
+// shows every mistake. That last error matches neither sentinel. Later calls
+// return the same result. A policy that exposes no tool is not an error.
 func (r *Registrar) Finish() error {
 	reg := r.registry()
 	reg.mu.Lock()
@@ -309,6 +311,7 @@ func (r *Registrar) Finish() error {
 			errs = append(errs, fmt.Errorf("%w: %q in toolsets", ErrUnknownToolset, name))
 		}
 	}
+	errs = append(errs, reg.classConflicts()...)
 	reg.finished = true
 	reg.finishErr = errors.Join(errs...)
 	if reg.finishErr == nil {
@@ -320,6 +323,24 @@ func (r *Registrar) Finish() error {
 		}
 	}
 	return reg.finishErr
+}
+
+// classConflicts returns an error for every registered tool whose class has the
+// name of a policy class but another definition.
+func (reg *registry) classConflicts() []error {
+	listed := make(map[string]Class, len(reg.classes))
+	for c := range reg.classes {
+		listed[c.Name()] = c
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(reg.tools)) {
+		c := reg.tools[name].class
+		if p, ok := listed[c.Name()]; ok && p != c {
+			errs = append(errs, fmt.Errorf("policy: tool %q has class %s with %s, but the policy's class of that name has %s",
+				name, c.Name(), definition(c), definition(p)))
+		}
+	}
+	return errs
 }
 
 // Install seals s, makes it fence its errors, runs the call hooks around every

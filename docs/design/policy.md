@@ -20,7 +20,7 @@ The `Registrar` holds no server. `mcp.ServerOptions` is fixed when the server is
 1. `NewRegistrar(p, f)` takes the policy by pointer, validates it and copies its slices, and takes the `*fence.Fence` the server's errors are fenced with. `Policy` is 96 bytes, above the 80 bytes the project's linter allows for a value parameter, so `Validate`, `String` and `NewRegistrar` take a `*Policy`, and a nil policy is an error. A nil or zero-value fence panics (see "Fencing handler errors").
 2. `AddTool` (once per tool) runs ruori's checks (the name must be a valid tool name), derives the tool's schemas through the SDK on a private shadow server that uses the registrar's schema cache and keeps the tool, decides whether the tool is exposed, and keeps a copy of the tool, its class and an installer for it when it is exposed.
 3. `Use` (any number of times, on the root registrar, before `Finish`) adds a call hook; see "Call hooks".
-4. `Finish` checks every name in `Allow`, `Deny` and `Toolsets` against the full set that was offered, and returns every unknown name in one error.
+4. `Finish` checks every name in `Allow`, `Deny` and `Toolsets` against the full set that was offered, and every tool's class against the policy's class of the same name, and returns all problems in one error.
 5. `Exposed`, `Hidden` and `IsExposed` report the decision, so the server can build its instructions and prompt list. `ClassOf` returns the class a tool was declared with, `Tools` lists every registered tool (hidden ones too) with its derived schemas, for a test, and `SchemaCache` returns the cache the schemas were derived with.
 6. `Install(s)` seals `s`, makes it fence its errors, runs the hooks, and adds every exposed tool to it. It can be called any number of times, concurrently, for different servers, and more than once for one server, where the latest `Install` of the same registrar handles each call and the stack of an earlier one passes it through.
 
@@ -126,10 +126,10 @@ Rejected shapes, in one line each: a `NewRegistrar` option (the registrar collec
 ```go
 type Base uint8 // Read, Write, Delete
 type Class interface { Name() string; Base() Base; isClass() }
-func Custom(name string, base Base) Class
+func Custom(name string, base Base, needs ...Hint) Class
 ```
 
-`Read`, `Write` and `Delete` are `Base` constants that implement `Class`, so the common call is `policy.AddTool(r, policy.Read, t, h)`. A server defines more classes on those three bases with `Custom`, for example `operate := policy.Custom("operate", policy.Write)`. A class carries a name and a base. The base fixes the annotation predicate. A policy enables a class by identity: `operate` is enabled only when `operate` is in `Policy.Classes`.
+`Read`, `Write` and `Delete` are `Base` constants that implement `Class`, so the common call is `policy.AddTool(r, policy.Read, t, h)`. A server defines more classes on those three bases with `Custom`, for example `operate := policy.Custom("operate", policy.Write)`. A class carries a name, a base and the hints it requires. The base fixes the annotation predicate, and the required hints narrow it. A policy enables a class by identity: `operate` is enabled only when `operate` is in `Policy.Classes`.
 
 Why open instead of a closed enum:
 
@@ -137,17 +137,32 @@ Why open instead of a closed enum:
 - The interface is sealed (`isClass` is unexported), so ordinary implementations stay out, and `Check` and `Policy.Validate` reject a type that embeds `Class` to get around that, and `ParseClass` skips it, so only `Base` and `Custom` classes are ever used; there is no global registry: `ParseClass(s, custom...)` takes the server's own vocabulary as arguments.
 - Changing a `uint8` enum into an interface later would break every variable of type `policy.Class`, even though call sites that use the constants would survive.
 
-`Custom` panics on a name outside `[a-z][a-z0-9_-]*`, on a built-in name (`read`, `write`, `delete`) and on an invalid base. Two `Custom` values with the same name and base are equal. `Policy.Validate` rejects two classes with the same name and different bases. `Access` levels are defined over the three bases only, so adding a custom class never changes what an existing level enables.
+`Custom` panics on a name outside `[a-z][a-z0-9_-]*`, on a built-in name (`read`, `write`, `delete`), on an invalid base or hint, and on required hints no annotations can meet: both values of one hint, `Destructive` on `Read`, or `NonDestructive` on `Delete`. Two `Custom` values with the same name, base and set of required hints are equal, whatever the order of the hints. The set is compared as written: `Custom("x", Delete)` and `Custom("x", Delete, Destructive)` accept the same annotations and are different classes. `Policy.Validate` rejects two classes with the same name and different definitions. `Access` levels are defined over the three bases only, so adding a custom class never changes what an existing level enables.
 
 ## Annotation predicates
 
-`Check(c, a)` reports whether the annotations fit the class's base. A class is declared, not inferred, so a preset can fit more than one class.
+`Check(c, a)` reports whether the annotations fit the class: its base's predicate, then the hints it requires. A class is declared, not inferred, so a preset can fit more than one class.
 
 | Base | Required |
 |---|---|
 | `Read` | `ReadOnlyHint` true; `DestructiveHint` nil or false |
 | `Write` | `ReadOnlyHint` false; `DestructiveHint` any |
 | `Delete` | `ReadOnlyHint` false; `DestructiveHint` set and true |
+
+A class made by `Custom` can require more, one value for each hint the base leaves open:
+
+| Hint | Required |
+|---|---|
+| `NonDestructive` | `DestructiveHint` set and false |
+| `Destructive` | `DestructiveHint` set and true |
+| `Idempotent` | `IdempotentHint` true |
+| `NonIdempotent` | `IdempotentHint` false |
+| `OpenWorld` | `OpenWorldHint` set and true |
+| `ClosedWorld` | `OpenWorldHint` set and false |
+
+An unset pointer hint meets neither value, although the MCP specification gives it a default: the requirement is that the tool states the hint, as the `Delete` predicate already asks of `DestructiveHint`. `IdempotentHint` is a plain bool, so unset and false are the same. `ReadOnlyHint` is fixed by the base and `Title` is not a hint.
+
+The requirements are flags and not a predicate function: a class is compared with `==` and is a map key, which is how a policy enables it, and a func field would make both panic. Flags cover each of these hints with either value.
 
 A nil class, a class that is neither a `Base` nor made by `Custom`, an invalid base and nil annotations are errors. `AddTool` panics on the error.
 
@@ -166,7 +181,7 @@ A nil class, a class that is neither a `Base` nor made by `Custom`, an invalid b
 
 The MCP hint text (go-sdk v1.9.1 `mcp/protocol.go:2066-2079`) says `DestructiveHint` false means the tool performs only additive updates, and `IdempotentHint` true means calling the tool repeatedly with the same arguments has no additional effect. So an appending update (a comment, a list entry) is additive and not idempotent, which is `AnnotateCreate`. `AnnotateIdempotentCreate` is for a write that adds without removing or replacing anything and whose repeat with the same arguments leaves things as they were, such as a downloaded file written to a directory the operator configured; a tool that may replace a file with different content needs `AnnotateUpdate`. `AnnotateNonIdempotentUpdate` is for a state change whose repeat has a further effect or fails, such as a workflow transition, an increment or a move. `OpenWorldHint` describes what the tool talks to, not where it writes, so every preset keeps it true.
 
-`AnnotateUpdate` and `AnnotateNonIdempotentUpdate` also pass the `Delete` predicate, because the predicate looks at the hints only. The class the caller declares is what the policy uses. `Check` reads only `ReadOnlyHint` and `DestructiveHint`, so both new presets pass `Write` and a `Custom` class on the `Write` base.
+`AnnotateUpdate` and `AnnotateNonIdempotentUpdate` also pass the `Delete` predicate, because the predicate looks at the hints only. The class the caller declares is what the policy uses. The base predicates read only `ReadOnlyHint` and `DestructiveHint`, so both new presets pass `Write` and a `Custom` class on the `Write` base that requires no hints; a class can require more.
 
 Two `mcptest` rules interact with the new presets. A tool with `AnnotateNonIdempotentUpdate` is destructive, so the default `destructive-warning` rule (`mcptest/lint.go:282-298`) requires a warning word in its description. A tool with `AnnotateIdempotentCreate` is not destructive, so `destructive-name` (`mcptest/lint.go:268-280`) fires if its name starts with a destructive prefix.
 
@@ -182,7 +197,7 @@ Two `mcptest` rules interact with the new presets. A tool with `AnnotateNonIdemp
 type Policy struct { Classes []Class; Toolsets, Allow, Deny []string }
 ```
 
-`Validate` (a pointer method) returns every problem it finds, joined: a nil policy, no classes, a nil, invalid or foreign class, an empty entry in a list, a name in both `Allow` and `Deny`, and one class name used with two bases. A policy that exposes no tools is valid.
+`Validate` (a pointer method) returns every problem it finds, joined: a nil policy, no classes, a nil, invalid or foreign class, an empty entry in a list, a name in both `Allow` and `Deny`, and one class name used with two definitions (base or required hints). A policy that exposes no tools is valid.
 
 A tool on the root registrar is a core tool and is never hidden by toolset selection. `r.Toolset("ipam")` returns a registrar scoped to that toolset that shares state with the root. An empty `Policy.Toolsets` means all. The decision for a tool, in order: its class is in `Classes`, then its toolset is selected (or it is core), then `Allow` is empty or holds its name, then `Deny` does not hold its name. Matching is exact and case sensitive. `Allow` and `Deny` apply to core tools too.
 
@@ -196,6 +211,7 @@ Panics, all programmer errors that fail at the registration call site:
 - a nil or zero-value `*fence.Fence` given to `NewRegistrar`;
 - a nil tool, a nil handler, or a tool name that is not a valid MCP tool name (1 to 128 bytes of ASCII letters, digits, `_`, `-` and `.`, the rule in go-sdk v1.9.1 `mcp/tool.go:261-292`, kept in `internal/toolname` and shared with `mcptest`'s name rules). The SDK only logs an invalid name (go-sdk v1.9.1 `mcp/server.go:339-341`), and names reach `Exposed()`, `Hidden()`, the startup log and server instructions, so `AddTool` refuses one that could carry text into them;
 - a nil, invalid or foreign class (a type that embeds `Class`);
+- `Custom` with an invalid or built-in name, an invalid base or hint, or required hints no annotations can meet;
 - nil annotations, or annotations that do not fit the class;
 - a duplicate tool name, hidden or exposed (the SDK would silently replace the first tool, and a hidden first copy must not change what a later one exposes);
 - `AddTool`, `Toolset` or `Use` after `Finish`;
@@ -207,6 +223,7 @@ Errors, which an operator can cause and so are returned:
 
 - from `NewRegistrar`, the `Policy.Validate` error;
 - from `Finish`, every unknown tool name in `Allow` or `Deny` and every unknown toolset, joined with `errors.Join`. `errors.Is` matches `ErrUnknownTool` and `ErrUnknownToolset`;
+- from `Finish`, in the same joined error, every tool whose class has the name of a policy class but another base or other required hints. Such a tool would be hidden without a word. It is not an `AddTool` panic, because that would depend on whether the policy lists the class, and registration does not depend on the policy (invariant 2);
 - from `Tools`, a failure to list over the in-memory session (for example a canceled context), wrapped with `policy: list registered tools`.
 
 ## Concurrency
