@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
 
 - `serve`: runners for a server on stdio (`Stdio`), streamable HTTP (`HTTP`), a unix socket (`Unix`) and an existing `net.Listener` (`Listener`). When the context is cancelled a runner answers the calls in progress, for up to `DrainTimeout` (8 seconds by default), and returns nil. HTTP serves `/mcp`, `/health` and `/ready`, refuses cross-origin POSTs, takes an optional bearer token, and refuses an address other than loopback without one unless `AllowNoToken` is set. A unix socket has mode 0600, replaces only a socket nobody listens on, and is removed on return only if it is still the same file.
@@ -19,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `policy`: a call hook, and any receiving middleware on the server, get the error of a handler registered with `AddTool` inside a `*HandlerError`, so compare it with `errors.Is` and `errors.As`, not with `==` or a type assertion. A bare non-nil `*jsonrpc.Error` the handler returns is not wrapped. An error result the handler built without `SetError` records one too, so its `GetError` is no longer nil. An error the handler recorded with `SetError` on an error result now goes through `fence.Inspectable` before hooks and middleware see it.
 - `policy`: `Registrar.Finish` returns an error for a tool whose class has the name of a policy class, in `Classes` or `Confirm`, but another base or other required hints. The tool was hidden without an error before.
+- `policy`: `AddTool` panics for a tool whose input schema cannot be marshaled to JSON. Such a tool was registered before, and only `tools/list` failed.
 - `policy`: `Policy.String` ends with `confirm=` and the classes in `Confirm`, or `none`.
 - `policy`: `Policy.Validate` also rejects one class name with different required hints, and its message names both definitions.
 - `fence`: `JSON`, and what marshals through it (`Result`, `ErrorResult`, `Fit`, `FitString`, `FitCount` and the detail of `RefuseWith`), reads an error value that holds a nil pointer as `Inspectable` does. With a typed nil `*jsonrpc.Error` as `nilErr`, `errors.Join(nilErr, errors.New("other"))` is encoded as `other` (was a `*MarshalError`), and a wrapper above a nil pointer is no longer read, so `fmt.Errorf("lookup: %w", nilErr)` is a `*MarshalError` (was `lookup: <nil>`). A nil pointer itself is still `null`.
@@ -79,7 +82,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `mcptest`: an in-memory client session helper (`Connect`, `ListTools`) and a tool-quality linter (`Lint`, `AssertTools`). It checks annotations, titles, descriptions, destructive warnings, schema property descriptions and the `enum=` leak. Rules include `destructive-name`, which flags a tool whose name starts like a delete (`DestructiveNamePrefixes`, `DefaultDestructiveNamePrefixes`) but whose `DestructiveHint` is unset or false, and a `destructive-warning` rule that reads hyphens, dashes and negation (`non-destructive`, `not permanent`). Options cover the title field, a read tool's `DestructiveHint`, description length and depth, warning wording, destructive name prefixes, output schemas, sibling references, an exact expected tool set by annotations (`ExpectTools`) or by name (`ExpectNames`, for example the names a registrar exposes), and custom per-tool and set-level checks.
 - `policy`: built-in tool classes `Read`, `Write` and `Delete`, plus `Custom` for server-defined classes on those bases, each with an annotation check (`Check`). Annotation presets `AnnotateRead`, `AnnotateCreate`, `AnnotateUpdate` and `AnnotateDelete`. Access levels `read`, `write` and `full`, and `ResolveAccess` for a legacy read-only flag. `Policy` with classes, toolsets, and allow and deny lists, and its validation. `Registrar` and `AddTool` check every tool at registration; `NewRegistrar` takes the `fence.Fence` of the server; `Finish` validates the policy against the full tool set; `Exposed`, `Hidden` and `IsExposed` report the result before a server exists; `ClassOf`, `Tools` (every registered tool with its derived schemas, for a test) and `SchemaCache` (for a server built per request) answer for every registered tool, hidden ones included; and `Install` adds only the allowed tools to each server, so disallowed tools are absent from `tools/list`. `Install` also seals each server, so a tool added to it some other way under a name the policy does not expose is neither listed nor callable, and adds the fence middleware, so the text of the errors the server returns is fenced unless it is a `fence.Refuse` error, a fence marshal error or a bare protocol error. Registration panics on programmer errors (a class and annotation mismatch, a duplicate name, an invalid tool name, missing annotations, a nil or zero-value fence).
 
-[Unreleased]: https://github.com/tphakala/ruori/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tphakala/ruori/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tphakala/ruori/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tphakala/ruori/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/tphakala/ruori/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tphakala/ruori/releases/tag/v0.1.0
