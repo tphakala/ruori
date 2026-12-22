@@ -12,6 +12,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/internal/escape"
 )
 
 const (
@@ -387,10 +389,10 @@ func (f *Fence) ownHeader(note, open string) bool {
 }
 
 // cleanBody reports whether b is valid JSON on one line that holds no "<" and
-// no rune [escapeBody] rewrites.
+// no rune [escape.JSON] rewrites.
 func cleanBody(b string) bool {
 	if !utf8.ValidString(b) || !json.Valid([]byte(b)) {
 		return false
 	}
-	return !strings.ContainsFunc(b, func(r rune) bool { return r == '<' || mustEscape(r) })
+	return !strings.ContainsFunc(b, func(r rune) bool { return r == '<' || escape.Needed(r) })
 }
