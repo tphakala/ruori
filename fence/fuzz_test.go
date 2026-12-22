@@ -53,9 +53,9 @@ func FuzzText(f *testing.F) {
 	})
 }
 
-// FuzzFitString checks that a fitted string is never over budget or the body
-// limit, never a truncation marker, and is cut only on a unit boundary, with
-// the next unit not fitting.
+// FuzzFitString checks that a string fitted by FitString, or rune by rune with
+// FitCount, is never over budget or the body limit, never a truncation marker,
+// and is cut only on a unit boundary, with the next unit not fitting.
 func FuzzFitString(f *testing.F) {
 	for _, tt := range forgeryCases() {
 		if s, ok := tt.v.(string); ok {
@@ -80,6 +80,7 @@ func FuzzFitString(f *testing.F) {
 			// The marker alone always fits this budget, so FitString has an answer.
 			budget := len(tt.f.Text(fence.CutMarker)) + int(slack)%4096
 			checkFitString(t, tt.f, tt.limit, budget, s)
+			checkFitRunes(t, tt.f, tt.limit, budget, s)
 		}
 	})
 }

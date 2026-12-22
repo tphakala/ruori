@@ -814,6 +814,7 @@ func TestUninitializedFencePanics(t *testing.T) {
 		"ErrorResult":  func(f *fence.Fence) { _, _, _ = f.ErrorResult("x") },
 		"Instructions": func(f *fence.Fence) { _ = f.Instructions() },
 		"WithMaxBytes": func(f *fence.Fence) { _ = f.WithMaxBytes(2048) },
+		"FitCount":     func(f *fence.Fence) { _, _, _ = f.FitCount(0, 0, 0, func(int) any { return nil }) },
 		"Middleware":   func(f *fence.Fence) { _ = f.Middleware() },
 	}
 	receivers := map[string]*fence.Fence{"nil": nil, "zero": {}}
