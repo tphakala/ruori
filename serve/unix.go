@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -40,13 +41,32 @@ func Unix(ctx context.Context, path string, opts *HTTPOptions) error {
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
-	defer func() {
+	o.AllowNoToken = true // the mode of the file decides who can connect
+	return o.run(ctx, newSocketListener(ln, path, own))
+}
+
+// socketListener removes its file when it is closed.
+type socketListener struct {
+	net.Listener
+
+	remove func()
+}
+
+// newSocketListener takes over ln, whose file at path is own.
+func newSocketListener(ln net.Listener, path string, own fs.FileInfo) *socketListener {
+	return &socketListener{ln, sync.OnceFunc(func() {
 		if now, err := os.Lstat(path); err == nil && os.SameFile(own, now) {
 			_ = os.Remove(path)
 		}
-	}()
-	o.AllowNoToken = true // the mode of the file decides who can connect
-	return o.run(ctx, ln)
+	})}
+}
+
+// Close removes the file first. As long as somebody listens on it, no other Unix
+// takes the path, so the file that was checked is the one that is removed. A
+// later Close leaves the path alone, which can belong to another process by then.
+func (l *socketListener) Close() error {
+	l.remove()
+	return l.Listener.Close()
 }
 
 // checkName returns an error for a name no client could dial as a file.
@@ -78,10 +98,16 @@ func checkFree(ctx context.Context, path string) error {
 		_ = conn.Close()
 		return fmt.Errorf("another process is listening on %s", path)
 	}
-	if !errors.Is(err, errRefused) {
+	if !abandoned(err) {
 		return fmt.Errorf("cannot tell whether %s is in use: %w", path, err)
 	}
 	return nil
+}
+
+// abandoned reports whether a failed dial shows that nobody listens: it was
+// refused, or a process that was stopping has just removed the file.
+func abandoned(dialErr error) bool {
+	return errors.Is(dialErr, errRefused) || errors.Is(dialErr, fs.ErrNotExist)
 }
 
 // listenUnix binds name. The caller removes the file.

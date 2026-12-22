@@ -77,8 +77,8 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 
 - The mode of the file is the access control, so no token is required. The socket is bound in a new directory with mode 0700, gets mode 0600, and is then renamed to its path. Setting the umask instead would change it for the whole process, and with it the files and directories other goroutines create.
 - A path that holds anything but a socket is refused, a symbolic link included.
-- A socket is replaced only if nobody listens on it. A dial has to be refused; a dial that succeeds or fails in another way is an error.
-- On return the file is removed only if it is still the one this process made.
+- A socket is replaced only if nobody listens on it. A dial has to be refused, or to find that the file has gone meanwhile; a dial that succeeds or fails in another way is an error.
+- On return the file is removed only if it is still the one this process made. That happens before the listener closes, because another process does not take the path of a socket that still answers.
 - The path has a limit of 103 bytes on macOS and 107 on Linux and Windows. The temporary path has to fit too. It adds up to 15 bytes to the path of the directory.
 - Windows has no file modes. The socket is bound at its path, without the temporary one, and the ACL of the directory protects it.
 
@@ -99,4 +99,4 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 - A stop does not close the HTTP sessions, for which the SDK has no method. When the drain has run out, handlers can still be running as well. The process is expected to exit.
 - A readiness check that never returns leaves `/ready` at 503 until the process restarts.
 - A proxy on the same machine has to send a loopback `Host`, or the SDK answers 403.
-- A listening process whose queue of connections is full refuses a dial on macOS, so its socket looks abandoned. Two processes that start in the same instant can both take the path. A process that dies while it starts can leave a directory with a name that begins with `.s`.
+- A listening process whose queue of connections is full refuses a dial on macOS, so its socket looks abandoned. Two processes that start in the same instant can both take the path. A process that dies while it starts can leave a directory with a name that begins with `.s`. The kernel knows the socket under its temporary path, so tools such as `lsof` show that one.

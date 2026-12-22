@@ -86,7 +86,7 @@ func TestUnixMode(t *testing.T) {
 		t.Skip("Windows has no file modes")
 	}
 	t.Chdir(t.TempDir())
-	startUnix(t, &HTTPOptions{Server: always(nil)})
+	r := startUnix(t, &HTTPOptions{Server: always(nil)})
 	info, err := os.Lstat(socket)
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +94,52 @@ func TestUnixMode(t *testing.T) {
 	if got := info.Mode().Perm(); got != socketPerm {
 		t.Errorf("the mode of the socket is %v, want %v", got, socketPerm)
 	}
-	entries, err := os.ReadDir(".")
-	if err != nil || len(entries) != 1 {
-		t.Errorf("the directory holds %v, %v; want only the socket", entries, err)
+	// Not before the end: the socket can be dialed before bind has cleaned up.
+	r.stop()
+	if err := r.wait(t); err != nil {
+		t.Error(err)
+	}
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Errorf("the runner left %v, %v", entries, err)
+	}
+}
+
+// lookListener notes whether the socket file is gone when it is closed.
+type lookListener struct {
+	net.Listener
+
+	gone bool
+}
+
+func (l *lookListener) Close() error {
+	_, err := os.Lstat(socket)
+	l.gone = errors.Is(err, fs.ErrNotExist)
+	return l.Listener.Close()
+}
+
+func TestUnixRemovesBeforeClose(t *testing.T) {
+	t.Chdir(t.TempDir())
+	inner, own, err := bind(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := &lookListener{Listener: inner}
+	ln := newSocketListener(look, socket, own)
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !look.gone {
+		t.Error("the listener closed before its file was removed")
+	}
+}
+
+func TestAbandoned(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the error of a dial to an absent path is not known there")
+	}
+	t.Chdir(t.TempDir())
+	if _, err := dialUnix(t.Context(), "", ""); !abandoned(err) {
+		t.Errorf("a dial to an absent path failed with %v, which does not count as abandoned", err)
 	}
 }
 
@@ -157,37 +200,21 @@ func TestUnixRefuses(t *testing.T) {
 }
 
 func TestUnixKeepsForeign(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a socket in use cannot be replaced on Windows")
-	}
 	t.Chdir(t.TempDir())
-	r := startUnix(t, &HTTPOptions{Server: always(nil)})
-	leaveStale(t, "other.sock")
-	if err := os.Rename("other.sock", socket); err != nil {
+	inner, own, err := bind(socket)
+	if err != nil {
 		t.Fatal(err)
 	}
-	r.stop()
-	if err := r.wait(t); err != nil {
+	ln := newSocketListener(inner, socket, own)
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	leaveStale(t, socket)
+	if err := ln.Close(); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Lstat(socket); err != nil {
 		t.Errorf("the socket of another process is gone: %v", err)
-	}
-}
-
-func TestBindFails(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("bind does not rename on Windows")
-	}
-	t.Chdir(t.TempDir())
-	if err := os.Mkdir("dir", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := bind("dir"); err == nil { // a file cannot replace a directory
-		t.Error("bind returned no error")
-	}
-	if entries, err := os.ReadDir("."); err != nil || len(entries) != 1 {
-		t.Errorf("a failed bind left %v, %v", entries, err)
 	}
 }
 
