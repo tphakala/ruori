@@ -15,7 +15,7 @@ The project is pre-release. Packages and release targets are listed below; the f
 | `fence` | One untrusted-data fence for tool and resource output | v0.1.0 |
 | `mcptest` | In-memory client session helper, tool-quality checks and a golden file of the tool surface | v0.1.0 |
 | `serve` | stdio, streamable HTTP and unix socket runners | v0.3.0 |
-| `envconfig` | Environment values, `_FILE` secrets, bools, durations and lists | v0.3.0 |
+| `envconfig` | Environment settings and `_FILE` secrets, with every problem reported at once and no value in an error | v0.3.0 |
 | `redact` | Secret and address redaction for logs | v0.4.0 |
 | `doctor` | Probe runner and generic network probes | v0.4.0 |
 | `httpretry` | Retrying, rate-limited `http.RoundTripper` | v0.5.0 |
@@ -80,6 +80,23 @@ func TestRegisteredToolQuality(t *testing.T) {
 ```
 
 The golden file lists each tool's name, title, description, annotations and schemas, sorted by name, so a change a client would see shows in the diff of a pull request. Run the test with `MCPTEST_UPDATE_GOLDEN=1` to write or rewrite the file, and review its diff like code.
+
+`envconfig` reads the settings. A reader returns the value or the default, and `Load` returns every problem at once. No error holds a value, because a credential can be pasted into the wrong variable:
+
+```go
+var cfg config
+err := envconfig.Load(os.Getenv, func(e *envconfig.Env) {
+	cfg.Host = e.String("INVENTORY_HOST", "localhost")
+	cfg.Port = e.Int("INVENTORY_HTTP_PORT", 8080, 1, 65535)
+	cfg.Access = e.Parse("INVENTORY_ACCESS", policy.AccessRead, "read, write or full", policy.ParseAccess)
+	cfg.AllowedNets = e.ParseList("INVENTORY_ALLOWED_NETS", "a CIDR prefix", netip.ParsePrefix)
+	e.Require("INVENTORY_TOKEN", "INVENTORY_TOKEN_FILE")
+	cfg.Token = e.Token("INVENTORY_TOKEN") // or the file INVENTORY_TOKEN_FILE names
+})
+if err != nil {
+	return err // INVENTORY_HTTP_PORT: want an integer from 1 to 65535
+}
+```
 
 ## Requirements
 
