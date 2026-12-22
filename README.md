@@ -98,6 +98,29 @@ if err != nil {
 }
 ```
 
+`serve` runs the server and stops it without losing a call that is running. Cancel the context to stop it: the runner answers the calls in progress, for up to 8 seconds by default, and returns nil:
+
+```go
+ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+defer stop()
+
+opts := &serve.HTTPOptions{
+	Server: func(*http.Request) *mcp.Server { return s },
+	Token:  cfg.HTTPToken,
+	Ready:  client.Ping, // for /ready
+}
+switch cfg.Transport {
+case "http":
+	return serve.HTTP(ctx, cfg.Addr, opts) // /mcp, /health and /ready
+case "unix":
+	return serve.Unix(ctx, cfg.Socket, opts)
+default:
+	return serve.Stdio(ctx, s, nil)
+}
+```
+
+An address other than loopback needs a token, or `AllowNoToken` behind a proxy that authenticates. On a loopback address the token is optional, but without one every user of the machine can call the tools. There is no TLS; put a proxy in front for that. The tools do not see the stop, so give them the same context when they should end early.
+
 ## Requirements
 
 - Go 1.27.
