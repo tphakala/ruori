@@ -9,6 +9,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `fence`: `Fence.FitCount` fits any value a server can cut by a count to a byte budget: it returns the fenced text of `build(k)` for the largest `k` that fits, and that `k`. It takes a minimum count and returns `ErrOverBudget` when that does not fit. The examples cover a minimum, several lists under one budget, and a string cut by runes without a marker. `Fit` and `FitString` use the same search and are unchanged.
+- `policy`: `HandlerError` marks the error results that come from a tool's handler, so a `CallHook` can tell them from an argument the SDK refused: `errors.AsType[*policy.HandlerError](res.GetError())`. `AddTool` records it for an error the handler returns, a bare non-nil `*jsonrpc.Error` excepted, and for an error result it builds, with or without `SetError`. Apart from corner cases of a recorded error that holds a nil pointer, what a client sees does not change.
+- `policy`: `Custom` takes annotation hints the class requires, for example `policy.Custom("local_file", policy.Write, policy.NonDestructive)`. `Check` and `AddTool` apply them after the base's predicate, for hidden tools too. The hints are `NonDestructive`, `Destructive`, `Idempotent`, `NonIdempotent`, `OpenWorld` and `ClosedWorld`; an unset `DestructiveHint` or `OpenWorldHint` meets neither value.
+
+### Changed
+
+- `policy`: a call hook, and any receiving middleware on the server, get the error of a handler registered with `AddTool` inside a `*HandlerError`, so compare it with `errors.Is` and `errors.As`, not with `==` or a type assertion. A bare non-nil `*jsonrpc.Error` the handler returns is not wrapped. An error result the handler built without `SetError` records one too, so its `GetError` is no longer nil. An error the handler recorded with `SetError` on an error result now goes through `fence.Inspectable` before hooks and middleware see it.
+- `policy`: `Registrar.Finish` returns an error for a tool whose class has the name of a policy class but another base or other required hints. The tool was hidden without an error before.
+- `policy`: `Policy.Validate` also rejects one class name with different required hints, and its message names both definitions.
+
+### Fixed
+
+- `policy`: the `next` of a call hook returns an empty result when a later hook returns neither a result nor an error, as the `CallHook` doc says. It returned a nil result with a nil error.
 
 ## [0.2.0] - 2026-12-20
 

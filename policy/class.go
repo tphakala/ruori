@@ -59,7 +59,7 @@ func (b Base) valid() bool { return b >= Read && b <= Delete }
 // and skipped by [ParseClass].
 //
 // Two classes are equal when they compare equal with ==: the same built-in, or
-// two custom classes with the same name and base.
+// two custom classes with the same name, base and required hints.
 type Class interface {
 	// Name returns the class name used in policies and messages.
 	Name() string
@@ -69,8 +69,9 @@ type Class interface {
 }
 
 type customClass struct {
-	name string
-	base Base
+	name  string
+	base  Base
+	needs hintSet
 }
 
 func (c customClass) Name() string   { return c.name }
@@ -80,10 +81,24 @@ func (customClass) isClass()         {}
 
 // Custom returns a class named name that uses base's annotation predicate, for
 // a scope that is not read, write or delete in itself (an "operate" class on
-// [Write], for one). A policy enables it only when the class itself is in
-// [Policy.Classes]; no [Access] level does. Custom panics on a name outside
-// [a-z][a-z0-9_-]*, on a built-in name and on an invalid base.
-func Custom(name string, base Base) Class {
+// [Write], for one). Each [Hint] in needs is one more thing [Check] requires of
+// a tool in the class: for tools that write a file to a configured directory,
+//
+//	policy.Custom("local_file", policy.Write, policy.NonDestructive)
+//
+// refuses a tool that does not state DestructiveHint false. The order of needs
+// does not matter.
+//
+// A policy enables the class only when the class itself is in
+// [Policy.Classes]; no [Access] level does. Define a class once and use that
+// value everywhere: one with the same name and another base or other needs is
+// another class. [Policy.Validate] reports a mix within the policy, and
+// [Registrar.Finish] one between a tool's class and the policy's.
+//
+// Custom panics on a name outside [a-z][a-z0-9_-]*, on a built-in name, on an
+// invalid base or hint, and on needs no annotations can meet: both values of one
+// hint, [Destructive] on [Read], or [NonDestructive] on [Delete].
+func Custom(name string, base Base, needs ...Hint) Class {
 	if !validIdent(name) {
 		panic(fmt.Sprintf("policy: Custom: invalid class name %q, want [a-z][a-z0-9_-]*", name))
 	}
@@ -95,7 +110,11 @@ func Custom(name string, base Base) Class {
 	if !base.valid() {
 		panic(fmt.Sprintf("policy: Custom: invalid base %s", base))
 	}
-	return customClass{name: name, base: base}
+	set, err := hintSetOf(base, needs)
+	if err != nil {
+		panic(fmt.Sprintf("policy: Custom: class %s: %v", name, err))
+	}
+	return customClass{name: name, base: base, needs: set}
 }
 
 // validIdent reports whether name matches [a-z][a-z0-9_-]*, the form of a class
@@ -155,6 +174,9 @@ func ParseClass(s string, custom ...Class) (Class, error) {
 //   - Write: ReadOnlyHint false, DestructiveHint any.
 //   - Delete: ReadOnlyHint false, DestructiveHint set to true.
 //
+// A class made by [Custom] can require more hints, which are checked after its
+// base.
+//
 // A nil class, a class that is neither a [Base] nor made by [Custom], an
 // invalid base and nil annotations are errors. The class is
 // declared by the caller, not inferred from the annotations, so one preset can
@@ -170,7 +192,7 @@ func Check(c Class, a *mcp.ToolAnnotations) error {
 	if a == nil {
 		return fmt.Errorf("policy: class %s: annotations are nil", c.Name())
 	}
-	destructive := a.DestructiveHint != nil && *a.DestructiveHint
+	destructive := isSet(a.DestructiveHint, true)
 	switch c.Base() {
 	case Read:
 		if !a.ReadOnlyHint {
@@ -189,6 +211,13 @@ func Check(c Class, a *mcp.ToolAnnotations) error {
 		}
 		if !destructive {
 			return fmt.Errorf("policy: class %s needs DestructiveHint true", c.Name())
+		}
+	}
+	if cc, ok := c.(customClass); ok {
+		for _, h := range cc.needs.all() {
+			if !hintRules[h].met(a) {
+				return fmt.Errorf("policy: class %s needs %s", c.Name(), h)
+			}
 		}
 	}
 	return nil

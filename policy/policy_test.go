@@ -29,6 +29,11 @@ func TestPolicyValidate(t *testing.T) {
 		{"empty deny", policy.Policy{Classes: read, Deny: []string{""}}, "deny"},
 		{"in allow and deny", policy.Policy{Classes: read, Allow: []string{"a", "x"}, Deny: []string{"x"}}, `"x"`},
 		{"one name with two bases", policy.Policy{Classes: []policy.Class{operate, policy.Custom("operate", policy.Delete)}}, "operate"},
+		{
+			"one name with two sets of hints",
+			policy.Policy{Classes: []policy.Class{policy.Custom("operate", policy.Write, policy.NonDestructive), operate}},
+			"policy: class operate has two definitions: base write with DestructiveHint false, and base write",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

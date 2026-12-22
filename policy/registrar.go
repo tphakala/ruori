@@ -174,10 +174,13 @@ func (r *Registrar) Toolset(name string) *Registrar {
 // before any middleware runs and with no recover (go-sdk v1.9.1
 // mcp/server.go:450-455, mcp/protocol.go:409-412), so an error that holds a
 // nil pointer, such as an errors.Join with a nil *jsonrpc.Error, would take the
-// server down. Hooks and middleware see the inspected error. A result the
-// handler returns with an error recorded by SetError is not changed: a hook
-// sees that error as the handler set it, and only the fence middleware
-// inspects it.
+// server down. Hooks and middleware see the inspected error.
+//
+// Every failure of the handler is then marked: a returned error, unless it is a
+// bare non-nil *jsonrpc.Error, and an error result the handler builds record a
+// [*HandlerError], so a hook can tell them from an argument the SDK refused.
+// The handler's result is copied, not changed. An error it recorded with
+// SetError goes through fence.Inspectable too.
 //
 // AddTool panics on a nil tool, a name that is not a valid MCP tool name (1 to
 // 128 bytes of ASCII letters, digits, "_", "-" and "."), a nil handler, a nil
@@ -207,7 +210,7 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 		panic(fmt.Sprintf("policy: AddTool %q: duplicate tool name", t.Name))
 	}
 
-	h = inspectErrors(h)
+	h = markFailures(h)
 
 	tt := copyTool(t)
 	if reflect.TypeFor[In]() == reflect.TypeFor[any]() && tt.InputSchema == nil {
@@ -224,16 +227,6 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 	reg.tools[t.Name] = toolEntry{class: c, exposed: exposed}
 	if exposed {
 		reg.installers = append(reg.installers, func(s *mcp.Server) { mcp.AddTool(s, &tt, h) })
-	}
-}
-
-// inspectErrors returns h with its error passed through [fence.Inspectable];
-// see [AddTool] for why. The wrapper holds no state, so every server Install
-// adds the tool to shares it.
-func inspectErrors[In, Out any](h mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
-	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		res, out, err := h(ctx, req, in)
-		return res, out, fence.Inspectable(err)
 	}
 }
 
@@ -289,10 +282,12 @@ func copyTool(t *mcp.Tool) mcp.Tool {
 // Finish validates the policy's Allow, Deny and Toolsets against everything
 // that was registered, and freezes the registrar: [AddTool],
 // [Registrar.Toolset] and [Registrar.Use] panic afterwards. The error joins
-// every Allow or Deny name that no tool has ([ErrUnknownTool]) and every toolset
-// that no [Registrar.Toolset] call declared ([ErrUnknownToolset]), so one run
-// shows every typo. Later calls return the same result. A policy that exposes
-// no tool is not an error.
+// every Allow or Deny name that no tool has ([ErrUnknownTool]), every toolset
+// that no [Registrar.Toolset] call declared ([ErrUnknownToolset]), and every
+// tool whose class has the name of a policy class but another base or other
+// required hints, which would otherwise be hidden without a word, so one run
+// shows every mistake. That last error matches neither sentinel. Later calls
+// return the same result. A policy that exposes no tool is not an error.
 func (r *Registrar) Finish() error {
 	reg := r.registry()
 	reg.mu.Lock()
@@ -316,6 +311,7 @@ func (r *Registrar) Finish() error {
 			errs = append(errs, fmt.Errorf("%w: %q in toolsets", ErrUnknownToolset, name))
 		}
 	}
+	errs = append(errs, reg.classConflicts()...)
 	reg.finished = true
 	reg.finishErr = errors.Join(errs...)
 	if reg.finishErr == nil {
@@ -327,6 +323,24 @@ func (r *Registrar) Finish() error {
 		}
 	}
 	return reg.finishErr
+}
+
+// classConflicts returns an error for every registered tool whose class has the
+// name of a policy class but another definition.
+func (reg *registry) classConflicts() []error {
+	listed := make(map[string]Class, len(reg.classes))
+	for c := range reg.classes {
+		listed[c.Name()] = c
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(reg.tools)) {
+		c := reg.tools[name].class
+		if p, ok := listed[c.Name()]; ok && p != c {
+			errs = append(errs, fmt.Errorf("policy: tool %q has class %s with %s, but the policy's class of that name has %s",
+				name, c.Name(), definition(c), definition(p)))
+		}
+	}
+	return errs
 }
 
 // Install seals s, makes it fence its errors, runs the call hooks around every

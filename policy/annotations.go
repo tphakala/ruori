@@ -43,10 +43,10 @@ func AnnotateCreate(title string) *mcp.ToolAnnotations {
 // IdempotentHint true. An example is a tool that writes a downloaded file to a
 // directory the operator configured, where the same bytes written again change
 // nothing. A tool that may replace a file with different content is not
-// additive and needs [AnnotateUpdate]. [Check] looks at ReadOnlyHint and
-// DestructiveHint only, so it fits [Write] and a [Custom] class on Write, which
-// an operator can turn off separately. The destructive-name rule applies as for
-// [AnnotateCreate]. Every call returns a new value.
+// additive and needs [AnnotateUpdate]. It fits [Write] and a [Custom] class on
+// Write, also one that requires [NonDestructive], [Idempotent] or [OpenWorld];
+// an operator can turn such a class off separately. The destructive-name rule
+// applies as for [AnnotateCreate]. Every call returns a new value.
 func AnnotateIdempotentCreate(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
 		Title:           title,

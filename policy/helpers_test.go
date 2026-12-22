@@ -6,10 +6,12 @@ import (
 	"testing"
 )
 
-// invalidBase and invalidAccess are values outside the defined constants.
+// invalidBase, invalidAccess and invalidHint are values outside the defined
+// constants.
 const (
 	invalidBase   = 9
 	invalidAccess = 9
+	invalidHint   = 7
 )
 
 // mustPanic runs fn and fails the test unless it panics with a message that

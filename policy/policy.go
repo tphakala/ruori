@@ -26,7 +26,8 @@ type Policy struct {
 // Validate reports every problem in the policy, joined: a nil policy, no
 // classes, a nil, invalid or foreign class (see [Check]), an empty entry in a
 // list, a name in both Allow and Deny, and a class name used with two different
-// bases. A policy that exposes no tools is valid.
+// definitions (base or required hints). A policy that exposes no tools is
+// valid.
 func (p *Policy) Validate() error {
 	if p == nil {
 		return errors.New("policy: nil policy")
@@ -56,16 +57,16 @@ func validateClasses(classes []Class) []error {
 		return []error{errors.New("policy: no classes")}
 	}
 	var errs []error
-	bases := make(map[string]Base, len(classes))
+	defined := make(map[string]Class, len(classes))
 	for _, c := range classes {
 		if err := checkClass(c); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if prev, ok := bases[c.Name()]; ok && prev != c.Base() {
-			errs = append(errs, fmt.Errorf("policy: class %s used with bases %s and %s", c.Name(), prev, c.Base()))
+		if prev, ok := defined[c.Name()]; ok && prev != c {
+			errs = append(errs, fmt.Errorf("policy: class %s has two definitions: %s, and %s", c.Name(), definition(prev), definition(c)))
 		}
-		bases[c.Name()] = c.Base()
+		defined[c.Name()] = c
 	}
 	return errs
 }
@@ -74,13 +75,13 @@ func validateClasses(classes []Class) []error {
 // "classes=read,write toolsets=all allow=all deny=x". A nil policy is "<nil>".
 func (p *Policy) String() string {
 	if p == nil {
-		return "<nil>"
+		return nilText
 	}
 	names := make([]string, len(p.Classes))
 	for i, c := range p.Classes {
 		switch c.(type) {
 		case nil:
-			names[i] = "<nil>"
+			names[i] = nilText
 		case Base, customClass:
 			names[i] = c.Name()
 		default:
@@ -108,3 +109,6 @@ func setOf(items []string) map[string]bool {
 	}
 	return set
 }
+
+// nilText is how a nil value prints.
+const nilText = "<nil>"
