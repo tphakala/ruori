@@ -34,7 +34,7 @@ No error holds a value, a path or the content of a file, in its text or in its c
 | `OneOf` | `want one of stdio, http` |
 | `Parse` | `want` and the caller's phrase |
 | `List`, `ParseList` | `entry 2 is empty`, and for `ParseList` also `entry 2: want` and the caller's phrase |
-| `Secret`, `Token` | `set together with X_FILE, want only one of them`; `the value is blank`; `the file is blank`; `the path is blank`; `the path holds a ".." element`; `cannot read the file: CAUSE`; `the file is larger than 1 MiB` |
+| `Secret`, `Token` | `set together with X_FILE, want only one of them`; `the value is blank`; `the file is blank`; `the value starts with a byte order mark, want UTF-8 without one`; `the file starts with a byte order mark, want UTF-8 without one`; `the path is blank`; `the path holds a ".." element`; `cannot read the file: CAUSE`; `the file is larger than 1 MiB` |
 | `Token` | `the value holds a control character`; `the file holds a control character` |
 | `Require` | `required`, or `required, or set A or B` |
 | `Reject` | the caller's reason |
@@ -58,6 +58,7 @@ Every value but a secret is trimmed with `strings.TrimSpace`, so one that holds 
 - Setting both is an error, even when one is blank. solidserver-mcp and centreon-mcp-go let the file win. An operator who then rotates the inline value sees no effect and no message. `policy.ResolveAccess` also refuses a contradiction instead of ranking its two sides.
 - One trailing LF or CRLF is dropped from either source, and nothing else, because a password can start or end with a space.
 - A value, file or path that is set but blank is an error. Reading it as unset would start a server without the credential, and an HTTP server without a token may serve anyone.
+- A value or file that starts with a byte order mark, of UTF-8 or UTF-16, is an error. Some Windows editors and shells write one. Kept, it would become part of the credential, and the only sign would be a failed login later. It is not dropped, because the rest of a UTF-16 file would still be wrong.
 - A path with a `..` element is an error. gosec wants the path to go through `filepath.Clean`, which resolves `link/..` as text, so with a symlink the cleaned path can name another file.
 - The read stops after 1 MiB, so a path such as `/dev/zero` cannot fill the memory. There is no check for a regular file, so a pipe such as `/dev/fd/63` works.
 - "" without an error means neither is set. `Require("X", "X_FILE")` turns that into an error, and adds no second error when the file was set but could not be read.
@@ -85,5 +86,4 @@ Every value but a secret is trimmed with `strings.TrimSpace`, so one that holds 
 - Opening a named pipe that has no writer blocks.
 - A secret path with a `..` element is refused, a harmless `../token` included.
 - File permissions are not checked. Container platforms mount secrets with modes a server does not choose.
-- A UTF-8 byte order mark in a secret file is kept.
 - `Env` is not safe for concurrent use.

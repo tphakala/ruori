@@ -19,11 +19,15 @@ const (
 	maxSecretFile = 1 << 20
 )
 
+// byteOrderMarks are the marks of UTF-8 and of the two byte orders of UTF-16,
+// which some Windows editors and shells put in front of a text.
+var byteOrderMarks = [...]string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"}
+
 // Secret returns a credential from the variable name, or from the file whose
 // path the variable name_FILE holds, or "" when neither is set. Setting both is
 // an error, because picking one would hide a rotated value in the other. So is a
-// secret, or a path, that is set but holds only white space, and a path with a
-// ".." element.
+// secret, or a path, that is set but holds only white space, a secret that starts
+// with a byte order mark, and a path with a ".." element.
 //
 // One trailing LF or CRLF is dropped, which an editor or echo adds, and nothing
 // else: a password can start or end with a space. The file may be a pipe such as
@@ -72,8 +76,13 @@ func (e *Env) secret(name string) (s, from, what string) {
 			return "", from, what
 		}
 	}
-	if strings.TrimSpace(inline) == "" {
+	text := strings.TrimSpace(inline)
+	switch {
+	case text == "":
 		e.Reject(from, "the "+what+" is blank")
+		return "", from, what
+	case slices.ContainsFunc(byteOrderMarks[:], func(mark string) bool { return strings.HasPrefix(text, mark) }):
+		e.Reject(from, "the "+what+" starts with a byte order mark, want UTF-8 without one")
 		return "", from, what
 	}
 	if s, ok := strings.CutSuffix(inline, "\r\n"); ok {
