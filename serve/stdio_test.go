@@ -343,28 +343,72 @@ func TestStdioFails(t *testing.T) {
 	}
 }
 
-// TestStdio replaces os.Stdin and os.Stdout, so it cannot run in parallel.
-func TestStdio(t *testing.T) {
-	in, client := pipe(t)
-	answers, out := pipe(t)
+// startStdio runs Stdio on pipes that replace os.Stdin and os.Stdout, so a test
+// that calls it cannot run in parallel. It returns the client's ends.
+func startStdio(tb testing.TB, s *mcp.Server) (r *runner, client *os.File, answers *bufio.Reader) {
+	tb.Helper()
+	in, client := pipe(tb)
+	read, out := pipe(tb)
 	stdin, stdout := os.Stdin, os.Stdout
-	defer func() { os.Stdin, os.Stdout = stdin, stdout }()
+	tb.Cleanup(func() { os.Stdin, os.Stdout = stdin, stdout })
 	os.Stdin, os.Stdout = in, out
+	r = start(tb, func(ctx context.Context) error { return Stdio(ctx, s, nil) })
+	return r, client, bufio.NewReader(read)
+}
 
-	r := start(t, func(ctx context.Context) error { return Stdio(ctx, newWaiter().server, nil) })
-	if _, err := client.WriteString(initialize + "\n"); err != nil {
-		t.Fatal(err)
+// wantAnswer reads the next line and checks that it answers the request with id.
+func wantAnswer(tb testing.TB, answers *bufio.Reader, id string) {
+	tb.Helper()
+	line, err := answers.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, `{"jsonrpc":"2.0","id":`+id+`,"result":`) {
+		tb.Fatalf("the next line on stdout is %q, %v; want the answer to request %s", line, err, id)
 	}
-	line, err := bufio.NewReader(answers).ReadString('\n')
-	if err != nil || !strings.HasPrefix(line, `{"jsonrpc":"2.0","id":1,"result":`) {
-		t.Fatalf("the first line on stdout is %q, %v; want the answer to initialize", line, err)
-	}
+}
+
+func TestStdio(t *testing.T) {
+	r, client, answers := startStdio(t, newWaiter().server)
+	send(t, client, initialize)
+	wantAnswer(t, answers, "1")
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.wait(t); err != nil {
 		t.Errorf("the runner returned %v after the client closed stdin, want nil", err)
 	}
+}
+
+// The other tests of a stop run on an in-memory transport.
+func TestStdioStop(t *testing.T) {
+	w := newWaiter()
+	t.Cleanup(w.release)
+	r, client, answers := startStdio(t, w.server)
+	send(t, client, initialize)
+	wantAnswer(t, answers, "1")
+	send(t, client, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	send(t, client, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait"}}`)
+	<-w.started
+	r.stop()
+	w.release()
+	wantAnswer(t, answers, "2")
+	if err := r.wait(t); err != nil {
+		t.Errorf("the runner returned %v, want nil", err)
+	}
+}
+
+// The default is written out here as the documentation states it.
+func TestDefaultDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaiter()
+		defer w.release()
+		logger, _ := newLog()
+		r, _ := startRaw(t, w.server, "wait", &StdioOptions{Logger: logger})
+		begin := time.Now()
+		r.stop()
+		<-r.ended
+		if got := time.Since(begin); got != 8*time.Second {
+			t.Errorf("the runner gave up after %v, want 8s", got)
+		}
+	})
 }
 
 func TestStdioNilServer(t *testing.T) {

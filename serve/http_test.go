@@ -153,6 +153,8 @@ func closeSessions(s *mcp.Server) (open bool) {
 	return open
 }
 
+// The limits are written out here as docs/design/serve.md states them. net/http
+// allows 4 KiB more for a header (net/http/server.go:957, Go 1.27.5).
 func TestHTTPLimits(t *testing.T) {
 	const request = "POST /mcp HTTP/1.1\r\nHost: server\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
 	tests := []struct {
@@ -160,10 +162,11 @@ func TestHTTPLimits(t *testing.T) {
 		after      time.Duration // when the server closes the connection
 		answer     string        // the start of what it sends before that
 	}{
-		{"unfinished header", request, readHeaderTimeout, ""},
-		{"unfinished body", request + "Content-Length: 100\r\n\r\n{", readTimeout, "HTTP/1.1 400 "},
-		{"idle connection", "GET /health HTTP/1.1\r\nHost: server\r\n\r\n", idleTimeout, "HTTP/1.1 200 "},
-		{"long header", request + "X: " + strings.Repeat("x", 2*maxHeaderBytes) + "\r\n\r\n", 0, "HTTP/1.1 431 "},
+		{"unfinished header", request, 10 * time.Second, ""},
+		{"unfinished body", request + "Content-Length: 100\r\n\r\n{", 30 * time.Second, "HTTP/1.1 400 "},
+		{"idle connection", "GET /health HTTP/1.1\r\nHost: server\r\n\r\n", 2 * time.Minute, "HTTP/1.1 200 "},
+		{"header of 63 KiB", "GET /health HTTP/1.1\r\nHost: server\r\nX: " + strings.Repeat("x", 63<<10) + "\r\n\r\n", 2 * time.Minute, "HTTP/1.1 200 "},
+		{"header of 69 KiB", "GET /health HTTP/1.1\r\nHost: server\r\nX: " + strings.Repeat("x", 69<<10) + "\r\n\r\n", 0, "HTTP/1.1 431 "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -413,6 +416,97 @@ func TestListenerAddress(t *testing.T) {
 	}
 }
 
+func TestHTTP(t *testing.T) {
+	// HTTP does not tell which port it got, so each try takes one that was free a
+	// moment ago. Another process can be faster.
+	for range 5 {
+		addr := freeAddr(t)
+		r := start(t, func(ctx context.Context) error { return HTTP(ctx, addr, &HTTPOptions{Server: always(nil)}) })
+		if !healthy(t, r, addr) {
+			t.Logf("%s: %v", addr, r.err)
+			continue
+		}
+		r.stop()
+		if err := r.wait(t); err != nil {
+			t.Errorf("the runner returned %v, want nil", err)
+		}
+		return
+	}
+	t.Error("HTTP answered on no address")
+}
+
+func freeAddr(tb testing.TB) string {
+	tb.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(tb.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if err := ln.Close(); err != nil {
+		tb.Fatal(err)
+	}
+	return ln.Addr().String()
+}
+
+// healthy waits until /health answers on addr, or reports false when r has ended.
+func healthy(tb testing.TB, r *runner, addr string) bool {
+	tb.Helper()
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if isClosed(r.ended) {
+			return false
+		}
+		req, err := http.NewRequestWithContext(tb.Context(), http.MethodGet, "http://"+addr+"/health", http.NoBody)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if resp, err := http.DefaultTransport.RoundTrip(req); err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				tb.Fatalf("/health got %d, want 200", resp.StatusCode)
+			}
+			return true
+		}
+	}
+	tb.Fatalf("nothing answers on %s", addr)
+	return false
+}
+
+// net/http logs a panic of a handler, here of the server source.
+func TestHTTPLogger(t *testing.T) {
+	logger, log := newLog()
+	_, addr := startHTTP(t, &HTTPOptions{Logger: logger, Server: func(*http.Request) *mcp.Server { panic("no server") }})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/mcp", strings.NewReader(initialize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if resp, err := http.DefaultTransport.RoundTrip(req); err == nil {
+		_ = resp.Body.Close()
+		t.Errorf("the request got %d, want a cut connection", resp.StatusCode)
+	}
+	if !strings.Contains(log.String(), "panic serving") {
+		t.Errorf("the log does not hold what net/http logs:\n%s", log)
+	}
+}
+
+// The SDK's handler logs a protocol version it refuses.
+func TestSDKLogger(t *testing.T) {
+	logger, log := newLog()
+	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().server), Logger: logger})
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+	r.Header.Set("Mcp-Method", "tools/list")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(log.String(), "2026-07-28") {
+		t.Errorf("status %d, want 400 and a log line with the version:\n%s", rec.Code, log)
+	}
+}
+
 func TestStoppedBeforeStart(t *testing.T) {
 	t.Chdir(t.TempDir())
 	leaveStale(t, "stale.sock") // makes Unix dial, which the stop breaks off
@@ -593,8 +687,8 @@ func TestSessionTimeout(t *testing.T) {
 		timeout, idle time.Duration
 		want          bool // the session is open after idle
 	}{
-		{"default, before", 0, defaultSessionTimeout - time.Minute, true},
-		{"default, after", 0, defaultSessionTimeout + time.Minute, false},
+		{"default, before", 0, 8*time.Hour - time.Minute, true},
+		{"default, after", 0, 8*time.Hour + time.Minute, false},
 		{"set", time.Hour, time.Hour + time.Minute, false},
 		{"never", -1, 30 * 24 * time.Hour, true},
 	}

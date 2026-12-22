@@ -66,11 +66,11 @@ func TestReadyReuse(t *testing.T) {
 		if code := ready(gone); code != http.StatusServiceUnavailable {
 			t.Errorf("a check that ran out of time gave %d, want 503", code)
 		}
-		if got := time.Since(begin); got != readyTimeout {
-			t.Errorf("the check of a client that has gone ran %v, want %v", got, readyTimeout)
+		if got := time.Since(begin); got != 5*time.Second {
+			t.Errorf("the check of a client that has gone ran %v, want 5s", got)
 		}
 		synctest.Wait()
-		time.Sleep(readyReuse - time.Millisecond)
+		time.Sleep(time.Second - time.Millisecond)
 		if code := ready(t.Context()); code != http.StatusServiceUnavailable || checks.Load() != 1 {
 			t.Errorf("inside the reuse time: status %d after %d checks, want the first result", code, checks.Load())
 		}
@@ -129,7 +129,7 @@ func TestReadyHangs(t *testing.T) {
 			<-release
 			return nil
 		}})
-		for i, want := range []time.Duration{readyTimeout, 0} {
+		for i, want := range []time.Duration{5 * time.Second, 0} {
 			begin := time.Now()
 			rec := request(t, h, http.MethodGet, "/ready", nil)
 			if got := time.Since(begin); rec.Code != http.StatusServiceUnavailable || got != want {
@@ -140,7 +140,7 @@ func TestReadyHangs(t *testing.T) {
 			t.Errorf("%d checks ran, want 1; want a warning for each request:\n%s", checks.Load(), log)
 		}
 		close(release)
-		synctest.Sleep(readyReuse)
+		synctest.Sleep(time.Second)
 		if rec := request(t, h, http.MethodGet, "/ready", nil); rec.Code != http.StatusOK || checks.Load() != 2 {
 			t.Errorf("after the check returned: status %d after %d checks, want a new check", rec.Code, checks.Load())
 		}
