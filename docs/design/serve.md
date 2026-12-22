@@ -44,17 +44,17 @@ The bodies hold nothing else, because these two routes need no token.
 
 ### Order of a stop
 
-1. The listener and the idle connections are closed.
-2. The POST requests that are running finish.
-3. The event streams end.
+1. A new call gets a 503, and so does `/ready`.
+2. The running calls are answered.
+3. The event streams end, and the listener and the connections are closed.
 
-The listener is closed first so that the next process can take the address during the drain.
+The listener and the streams stay open during the drain because a running call can depend on them. A tool that asks the client a question gets the answer in a new request. A server with `KeepAlive` pings its clients on the event stream, gets the answers as requests too, and closes the session of a client that does not answer (`mcp/shared.go:1049`), which drops the answer of the running call. The price is that the address stays in use: the next process can start only after this one has returned. On a socket that outlives the process, as with systemd socket activation, new clients get the 503 during the drain, where they would otherwise wait for the next process.
 
-A client keeps an event stream open for as long as it is connected, so `http.Server.Shutdown` alone always waits for the whole timeout. The streams come last because a go-sdk client tries 5 times to reconnect a stream that ended (`mcp/streamable.go:2250`) and then fails the session, with every call that is still running.
+During the drain the body of a POST is read with the SDK's own decoder. An answer, a notification and a `ping` go through. Everything else gets the 503, a batch and a body that is no message included.
 
-The count is of requests, not of tools. A tool whose client has gone runs on in the SDK, and nobody can get its answer, so it does not hold up the stop.
+Only a POST counts as a running call, and the count is of requests, not of tools. A tool whose client has gone runs on in the SDK, and nobody can get its answer, so it does not hold up the stop. Neither does a DELETE, which ends a session and which the SDK holds until the tools of that session return.
 
-A request that arrives on an open connection during the stop is mostly dropped by net/http without an answer (`net/http/server.go:2084`). One that got past that check just before gets a 503.
+What is left after the last answer gets 1 second and is then cut: event streams that end, such a DELETE, and connections that never sent a request, which `http.Server.Shutdown` alone waits for (`net/http/server.go:3336`).
 
 ## Access
 
@@ -94,7 +94,6 @@ A request that arrives on an open connection during the stop is mostly dropped b
 
 ## Limits
 
-- Over HTTP a tool that asks the client a question during the stop waits in vain, because the answer is a new request. The drain runs to its limit.
 - A client that sends `subscriptions/listen` in a session of an older protocol keeps a POST open, so the drain runs to its limit.
 - A stop does not close the HTTP sessions, for which the SDK has no method. When the drain has run out, handlers can still be running as well. The process is expected to exit.
 - A readiness check that ignores its context blocks `/ready`.

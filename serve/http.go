@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -54,7 +56,8 @@ type HTTPOptions struct {
 	MaxBodyBytes int64
 
 	// DrainTimeout is how long running calls may take to be answered after ctx
-	// is cancelled. 0 means 8 seconds, just under Docker's kill delay.
+	// is cancelled. 0 means 8 seconds, just under Docker's kill delay. Closing the
+	// connections after that can take 1 more second.
 	DrainTimeout time.Duration
 
 	// Logger gets refused requests, failed readiness checks, a drain that ran
@@ -74,6 +77,9 @@ func (o *HTTPOptions) resolve() (*HTTPOptions, error) {
 	if r.MaxBodyBytes < 0 {
 		return nil, errors.New("serve: MaxBodyBytes is negative")
 	}
+	if r.MaxBodyBytes == 0 {
+		r.MaxBodyBytes = mcp.DefaultMaxRequestBodyBytes
+	}
 	if r.SessionTimeout == 0 {
 		r.SessionTimeout = defaultSessionTimeout
 	}
@@ -87,7 +93,8 @@ func (o *HTTPOptions) resolve() (*HTTPOptions, error) {
 func isControl(r rune) bool { return (r < ' ' && r != '\t') || r == '\x7f' }
 
 // HTTP serves streamable HTTP on a TCP address such as "127.0.0.1:8080" until ctx
-// is cancelled, and then returns nil.
+// is cancelled, and then returns nil. The address stays in use until it returns,
+// so the next process can start after that.
 //
 // The endpoint is /mcp. /health answers while the process runs and /ready asks
 // [HTTPOptions.Ready]; neither needs the token. Requests a browser sends from
@@ -109,7 +116,9 @@ func HTTP(ctx context.Context, addr string, opts *HTTPOptions) error {
 }
 
 // Listener is [HTTP] on a listener the caller made, for example one passed in by
-// systemd. It closes ln before it returns, whatever it returns.
+// systemd. It closes ln before it returns, whatever it returns. During the drain
+// it still accepts, so on a socket that outlives the process a new client gets a
+// 503 instead of waiting for the next process.
 //
 // A unix socket needs a Token or AllowNoToken here, because its mode is not known
 // to be safe: systemd makes a socket every user can open, unless SocketMode says
@@ -131,9 +140,9 @@ func (o *HTTPOptions) run(ctx context.Context, ln net.Listener) error {
 
 	streams, endStreams := context.WithCancel(context.WithoutCancel(ctx))
 	defer endStreams()
-	var posts inflight
+	var calls inflight
 	srv := &http.Server{
-		Handler:           o.handler(streams, &posts),
+		Handler:           o.handler(streams, &calls),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		IdleTimeout:       idleTimeout,
@@ -141,10 +150,6 @@ func (o *HTTPOptions) run(ctx context.Context, ln net.Listener) error {
 		ErrorLog:          slog.NewLogLogger(o.Logger.Handler(), slog.LevelWarn),
 		// No WriteTimeout: it cuts event streams and long calls.
 	}
-	// The streams end after the running calls: a client whose stream ends gives up
-	// on the whole session, pending calls included, when it cannot reconnect.
-	srv.RegisterOnShutdown(func() { posts.stop(endStreams) })
-
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	var failed error
@@ -153,10 +158,13 @@ func (o *HTTPOptions) run(ctx context.Context, ln net.Listener) error {
 	case <-ctx.Done():
 	}
 
-	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.DrainTimeout)
+	// The listener and the event streams stay open during the drain, because a
+	// running call can depend on them: the server sends its questions and pings on
+	// a stream, and the client answers with a new request.
+	rest, cancel := calls.drain(ctx, o.DrainTimeout, o.Logger)
 	defer cancel()
-	if err := srv.Shutdown(drain); err != nil {
-		o.Logger.WarnContext(ctx, "stopped with requests still running", "drain_timeout", o.DrainTimeout, "err", err)
+	endStreams()
+	if srv.Shutdown(rest) != nil {
 		_ = srv.Close()
 	}
 	if failed != nil {
@@ -170,18 +178,25 @@ func isLoopback(addr net.Addr) bool {
 	return ok && tcp.IP.IsLoopback()
 }
 
-func (o *HTTPOptions) handler(streams context.Context, posts *inflight) http.Handler {
+func (o *HTTPOptions) handler(streams context.Context, calls *inflight) http.Handler {
 	sdk := mcp.NewStreamableHTTPHandler(o.Server, &mcp.StreamableHTTPOptions{
 		Logger:              o.Logger,
 		SessionTimeout:      o.SessionTimeout,
 		MaxRequestBodyBytes: o.MaxBodyBytes,
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", o.requireToken(track(streams, posts, sdk)))
+	mux.Handle("/mcp", o.requireToken(o.track(streams, calls, sdk)))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeStatus(w, http.StatusOK, "ok")
 	})
-	mux.Handle("GET /ready", &readiness{check: o.Ready, logger: o.Logger})
+	ready := &readiness{check: o.Ready, logger: o.Logger}
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		if calls.draining() {
+			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
+		ready.ServeHTTP(w, r)
+	})
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
@@ -209,23 +224,43 @@ func (o *HTTPOptions) requireToken(next http.Handler) http.Handler {
 	})
 }
 
-// track counts every request but GET in posts, and ends a GET, which is an event
-// stream, when streams ends.
-func track(streams context.Context, posts *inflight, next http.Handler) http.Handler {
+// track counts a POST in calls, refuses a new call during the drain, and ends a
+// GET, which is an event stream, when streams ends. A DELETE is not counted: it
+// ends a session, and the SDK holds it until the tools of that session return.
+func (o *HTTPOptions) track(streams context.Context, calls *inflight, next http.Handler) http.Handler {
 	onEnd := func(f func()) (undo func() bool) { return context.AfterFunc(streams, f) }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
+		switch {
+		case r.Method == http.MethodGet:
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
 			defer onEnd(cancel)()
-			next.ServeHTTP(w, r.WithContext(ctx))
-			return
-		}
-		if !posts.begin() {
+			r = r.WithContext(ctx)
+		case r.Method != http.MethodPost:
+		case calls.begin():
+			defer calls.end()
+		case !o.startsNoCall(r):
 			http.Error(w, "the server is shutting down", http.StatusServiceUnavailable)
 			return
 		}
-		defer posts.end()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// startsNoCall reports whether the body of r is something a running call can
+// depend on: an answer or a notification of the client, or a ping, without which
+// a client with keepalive gives up on the session. A batch is not decoded, so it
+// counts as a call.
+func (o *HTTPOptions) startsNoCall(r *http.Request) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, o.MaxBodyBytes))
+	if err != nil {
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	msg, err := jsonrpc.DecodeMessage(body)
+	if err != nil {
+		return false
+	}
+	call, ok := msg.(*jsonrpc.Request)
+	return !ok || !call.IsCall() || call.Method == "ping"
 }

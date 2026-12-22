@@ -65,20 +65,13 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 	case <-ctx.Done():
 	}
 
-	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	rest, cancel := calls.drain(ctx, timeout, logger)
 	defer cancel()
-	idle := make(chan struct{})
-	calls.stop(func() { close(idle) })
-	select {
-	case <-idle: // also when the client leaves, which cancels the running calls
-	case <-drain.Done():
-		logger.WarnContext(ctx, "stopped with calls still running", "drain_timeout", timeout)
-	}
 	// Close waits for the handlers, so it must not hold up the return.
 	go func() { _ = ss.Close() }()
 	select {
 	case <-ended:
-	case <-drain.Done():
+	case <-rest.Done():
 	}
 	return nil
 }

@@ -16,51 +16,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestTrack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		streams, endStreams := context.WithCancel(t.Context())
-		defer endStreams()
-		var posts inflight
-		release := make(chan struct{})
-		h := track(streams, &posts, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet {
-				<-r.Context().Done()
-				return
-			}
-			<-release
-		}))
-		send := func(method string) (code func() int, ended <-chan struct{}) {
-			rec, done := httptest.NewRecorder(), make(chan struct{})
-			go func() {
-				defer close(done)
-				h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, "/mcp", http.NoBody))
-			}()
-			synctest.Wait()
-			return func() int { return rec.Code }, done
-		}
-		_, post := send(http.MethodPost)
-		_, stream := send(http.MethodGet)
-
-		posts.stop(endStreams)
-		synctest.Wait()
-		if isClosed(stream) {
-			t.Error("the stream ended before the running POST")
-		}
-		code, late := send(http.MethodPost)
-		if !isClosed(late) || code() != http.StatusServiceUnavailable {
-			t.Errorf("a POST after the stop got %d, want 503", code())
-		}
-		close(release)
-		synctest.Wait()
-		if !isClosed(post) || !isClosed(stream) {
-			t.Errorf("after the release: POST ended %t, stream ended %t; want both", isClosed(post), isClosed(stream))
-		}
-		if _, lateStream := send(http.MethodGet); !isClosed(lateStream) {
-			t.Error("a stream opened after the stop stays open")
-		}
-	})
-}
-
 func isClosed(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
@@ -70,44 +25,119 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// Two sessions share one server and have their event streams open.
+// During the drain the server pings its clients and the tool asks its client a
+// question. Both answers are new requests. A second session only has its event
+// stream open.
 func TestHTTPDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w := newWaiter()
-		defer w.release()
-		logger, log := newLog()
-		ln := newPipeListener()
-		r := start(t, func(ctx context.Context) error {
-			return Listener(ctx, ln, &HTTPOptions{Server: always(w.server), Logger: logger})
+		s := mcp.NewServer(&mcp.Implementation{Name: "server", Version: "v0"}, &mcp.ServerOptions{KeepAlive: 2 * time.Second})
+		addTool(s, "ask", func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			time.Sleep(4 * time.Second)
+			if _, err := r.Session.Elicit(ctx, &mcp.ElicitParams{Message: "sure?"}); err != nil {
+				return nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
 		})
-		transport := &http.Transport{DialContext: ln.dial}
+		logger, log := newLog()
+		r, ln, transport := startPipe(t, &HTTPOptions{Server: always(s), Logger: logger})
 		cs, stream := connect(t, "http://server/mcp", transport)
 		_, idleStream := connect(t, "http://server/mcp", transport)
-		answer := call(t.Context(), w, cs)
+		answer := callTool(t.Context(), cs, "ask")
+		synctest.Wait()
 
 		r.stop()
 		synctest.Sleep(time.Second)
+		if isClosed(stream.ended) || isClosed(idleStream.ended) || isClosed(r.ended) {
+			t.Errorf("while the call runs: its stream ended %t, the idle stream ended %t, the runner ended %t; want none",
+				isClosed(stream.ended), isClosed(idleStream.ended), isClosed(r.ended))
+		}
+		if got := receive(t, answer); got != "done" {
+			t.Errorf("the call that ran at the stop returned %q, want its answer", got)
+		}
+		waitRest(t, r, log)
 		if !isClosed(ln.closed) {
 			t.Error("the listener is still open after the stop")
 		}
-		if isClosed(stream) || isClosed(idleStream) || isClosed(r.ended) {
-			t.Errorf("while the call runs: its stream ended %t, the idle stream ended %t, the runner ended %t; want none",
-				isClosed(stream), isClosed(idleStream), isClosed(r.ended))
+		// A stream that the server does not end is cut with the connection.
+		for name, s := range map[string]*eventStream{"its": stream, "the idle": idleStream} {
+			<-s.ended
+			if !errors.Is(s.err, io.EOF) {
+				t.Errorf("%s stream was cut: %v", name, s.err)
+			}
+		}
+		closeSessions(s)
+	})
+}
+
+// waitRest checks that r returns nil and logs no warning, inside the second it has
+// when no call runs.
+func waitRest(tb testing.TB, r *runner, log *logBuffer) {
+	tb.Helper()
+	begin := time.Now()
+	if err := r.wait(tb); err != nil {
+		tb.Errorf("the runner returned %v, want nil", err)
+	}
+	if got := time.Since(begin); got > time.Second {
+		tb.Errorf("the runner returned after %v, want 1s at most", got)
+	}
+	if log.warnings() != 0 {
+		tb.Errorf("unexpected warnings:\n%s", log)
+	}
+}
+
+func TestHTTPDuringDrain(t *testing.T) {
+	const limit = 1000
+	tests := []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"call", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"wait"}}`, http.StatusServiceUnavailable},
+		{"batch with a call", http.MethodPost, "/mcp", `[{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"wait"}}]`, http.StatusServiceUnavailable},
+		{"new session", http.MethodPost, "/mcp", initialize, http.StatusServiceUnavailable},
+		{"no message", http.MethodPost, "/mcp", `{`, http.StatusServiceUnavailable},
+		{"no body", http.MethodPost, "/mcp", ``, http.StatusServiceUnavailable},
+		{"answer over the limit", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":9,"result":{"x":"` + strings.Repeat("x", limit) + `"}}`, http.StatusServiceUnavailable},
+		{"answer", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":9,"result":{}}`, http.StatusAccepted},
+		{"notification", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1}}`, http.StatusAccepted},
+		{"ping", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":9,"method":"ping"}`, http.StatusOK},
+		{"readiness", http.MethodGet, "/ready", "", http.StatusServiceUnavailable},
+		{"health", http.MethodGet, "/health", "", http.StatusOK},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaiter()
+		defer w.release()
+		r, _, transport := startPipe(t, &HTTPOptions{Server: always(w.server), MaxBodyBytes: limit})
+		cs, _ := connect(t, "http://server/mcp", transport)
+		answer := call(t.Context(), w, cs)
+		r.stop()
+		synctest.Wait()
+		for _, tt := range tests {
+			req, err := http.NewRequestWithContext(t.Context(), tt.method, "http://server"+tt.path, strings.NewReader(tt.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			req.Header.Set("Mcp-Session-Id", cs.ID())
+			resp, err := transport.RoundTrip(req)
+			if err != nil {
+				t.Errorf("%s: %v", tt.name, err)
+				continue
+			}
+			if resp.StatusCode != tt.want {
+				t.Errorf("%s: status %d, want %d", tt.name, resp.StatusCode, tt.want)
+			}
+			_ = resp.Body.Close()
+		}
+		if len(w.started) != 0 {
+			t.Error("a tool started during the drain")
 		}
 		w.release()
 		if got := receive(t, answer); got != "done" {
 			t.Errorf("the call that ran at the stop returned %q, want its answer", got)
 		}
-		begin := time.Now()
 		if err := r.wait(t); err != nil {
-			t.Errorf("the runner returned %v, want nil", err)
-		}
-		// Shutdown polls at least every 500ms (net/http/server.go:3254, Go 1.27.5).
-		if got := time.Since(begin); got > time.Second {
-			t.Errorf("the runner returned %v after the last answer", got)
-		}
-		if log.warnings() != 0 {
-			t.Errorf("unexpected warnings:\n%s", log)
+			t.Error(err)
 		}
 		closeSessions(w.server)
 	})
@@ -138,11 +168,8 @@ func TestHTTPLimits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ln := newPipeListener()
 				logger, _ := newLog()
-				start(t, func(ctx context.Context) error {
-					return Listener(ctx, ln, &HTTPOptions{Server: always(newWaiter().server), Logger: logger})
-				})
+				_, ln, _ := startPipe(t, &HTTPOptions{Server: always(newWaiter().server), Logger: logger})
 				conn, err := ln.dial(t.Context(), "", "")
 				if err != nil {
 					t.Fatal(err)
@@ -167,21 +194,59 @@ func TestHTTPLimits(t *testing.T) {
 	}
 }
 
-// The SDK detaches a tool from its request, so a tool can outlive its client.
+// The SDK detaches a tool from its request, so a tool can outlive its client. The
+// DELETE of a client that closes its session waits for the tool as well.
 func TestHTTPClientGone(t *testing.T) {
-	w := newWaiter()
-	t.Cleanup(w.release)
-	r, addr := startHTTP(t, &HTTPOptions{Server: always(w.server)})
-	cs, _ := connect(t, "http://"+addr+"/mcp", http.DefaultTransport)
-	ctx, leave := context.WithCancel(t.Context())
-	answer := call(ctx, w, cs)
-	leave()
-	receive(t, answer)
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaiter()
+		defer w.release()
+		logger, log := newLog()
+		r, _, transport := startPipe(t, &HTTPOptions{Server: always(w.server), Logger: logger})
+		cs, _ := connect(t, "http://server/mcp", transport)
+		ctx, leave := context.WithCancel(t.Context())
+		answer := call(ctx, w, cs)
+		leave()
+		receive(t, answer)
+		// Not cs.Close: it holds a mutex until the DELETE is answered, and a bubble
+		// does not get past a goroutine that waits for a mutex.
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, "http://server/mcp", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Mcp-Session-Id", cs.ID())
+		cut := make(chan struct{})
+		go func() {
+			defer close(cut)
+			if resp, err := transport.RoundTrip(req); err == nil {
+				_ = resp.Body.Close()
+				t.Errorf("the DELETE got %d while the tool ran", resp.StatusCode)
+			}
+		}()
+		synctest.Wait()
 
-	r.stop()
-	if err := r.wait(t); err != nil {
-		t.Errorf("the runner returned %v, want nil", err)
-	}
+		r.stop()
+		waitRest(t, r, log)
+		<-cut
+		w.release()
+		closeSessions(w.server)
+	})
+}
+
+// net/http takes a new connection for busy until it is 5 seconds old
+// (net/http/server.go:3336, Go 1.27.5).
+func TestHTTPSilentConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger, log := newLog()
+		r, ln, _ := startPipe(t, &HTTPOptions{Server: always(nil), Logger: logger})
+		conn, err := ln.dial(t.Context(), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		synctest.Wait()
+		r.stop()
+		waitRest(t, r, log)
+	})
 }
 
 func TestHTTPDrainTimeout(t *testing.T) {
@@ -196,7 +261,7 @@ func TestHTTPDrainTimeout(t *testing.T) {
 	if err := r.wait(t); err != nil {
 		t.Errorf("the runner returned %v, want nil", err)
 	}
-	if !strings.Contains(log.String(), "stopped with requests still running") {
+	if !strings.Contains(log.String(), "still running") {
 		t.Errorf("no warning about the drain:\n%s", log)
 	}
 	if got := receive(t, answer); !strings.HasPrefix(got, "error: ") {
@@ -243,6 +308,15 @@ func (l *pipeListener) dial(context.Context, string, string) (net.Conn, error) {
 	}
 }
 
+// startPipe runs Listener on in-memory connections, and returns a transport for
+// clients.
+func startPipe(tb testing.TB, opts *HTTPOptions) (r *runner, ln *pipeListener, transport *http.Transport) {
+	tb.Helper()
+	ln = newPipeListener()
+	r = start(tb, func(ctx context.Context) error { return Listener(ctx, ln, opts) })
+	return r, ln, &http.Transport{DialContext: ln.dial}
+}
+
 func TestHTTPLongCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := mcp.NewServer(&mcp.Implementation{Name: "server", Version: "v0"}, nil)
@@ -250,9 +324,7 @@ func TestHTTPLongCall(t *testing.T) {
 			time.Sleep(10 * time.Minute)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
 		})
-		ln := newPipeListener()
-		r := start(t, func(ctx context.Context) error { return Listener(ctx, ln, &HTTPOptions{Server: always(s)}) })
-		transport := &http.Transport{DialContext: ln.dial}
+		r, _, transport := startPipe(t, &HTTPOptions{Server: always(s)})
 		cs, _ := connect(t, "http://server/mcp", transport)
 		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "long"})
 		if err != nil || textOf(res) != "done" {

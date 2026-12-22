@@ -119,48 +119,63 @@ func startHTTP(tb testing.TB, opts *HTTPOptions) (r *runner, addr string) {
 	return start(tb, func(ctx context.Context) error { return Listener(ctx, ln, opts) }), ln.Addr().String()
 }
 
+// eventStream is the event stream of a client.
+type eventStream struct {
+	attached, ended chan struct{}
+	err             error // valid once ended is closed; io.EOF unless it was cut
+}
+
 // watcher follows the event stream of a client.
 type watcher struct {
-	base            http.RoundTripper
-	attached, ended chan struct{}
+	base   http.RoundTripper
+	stream *eventStream
 }
 
 func (w *watcher) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := w.base.RoundTrip(r)
 	if err == nil && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
-		resp.Body = &watchedBody{resp.Body, sync.OnceFunc(func() { close(w.ended) })}
-		close(w.attached)
+		resp.Body = &watchedBody{ReadCloser: resp.Body, stream: w.stream}
+		close(w.stream.attached)
 	}
 	return resp, err
 }
 
-// watchedBody calls end when a read fails.
+// watchedBody notes the first error of a read.
 type watchedBody struct {
 	io.ReadCloser
 
-	end func()
+	stream *eventStream
+	once   sync.Once
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil {
-		b.end()
+		b.once.Do(func() {
+			b.stream.err = err
+			close(b.stream.ended)
+		})
 	}
 	return n, err
 }
 
 // connect opens a session with the server at url and waits for its event stream.
-func connect(tb testing.TB, url string, base http.RoundTripper) (session *mcp.ClientSession, streamEnded <-chan struct{}) {
+func connect(tb testing.TB, url string, base http.RoundTripper) (*mcp.ClientSession, *eventStream) {
 	tb.Helper()
-	w := &watcher{base: base, attached: make(chan struct{}), ended: make(chan struct{})}
-	c := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v0"}, nil)
+	stream := &eventStream{attached: make(chan struct{}), ended: make(chan struct{})}
+	w := &watcher{base: base, stream: stream}
+	c := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v0"}, &mcp.ClientOptions{
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		},
+	})
 	cs, err := c.Connect(tb.Context(), &mcp.StreamableClientTransport{Endpoint: url, HTTPClient: &http.Client{Transport: w}}, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { _ = cs.Close() })
-	<-w.attached
-	return cs, w.ended
+	<-stream.attached
+	return cs, stream
 }
 
 // receive returns what a call answered and fails the test if nothing comes.
@@ -175,18 +190,24 @@ func receive(tb testing.TB, answer <-chan string) string {
 	}
 }
 
-// call calls the tool wait in the background, returns once it runs, and sends the
-// text of the answer, or the error.
-func call(ctx context.Context, w *waiter, cs *mcp.ClientSession) <-chan string {
+// callTool calls a tool in the background and sends the text of the answer, or the
+// error.
+func callTool(ctx context.Context, cs *mcp.ClientSession, name string) <-chan string {
 	answer := make(chan string, 1)
 	go func() {
-		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "wait"})
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name})
 		if err != nil {
 			answer <- "error: " + err.Error()
 			return
 		}
 		answer <- textOf(res)
 	}()
+	return answer
+}
+
+// call calls the tool wait and returns once it runs.
+func call(ctx context.Context, w *waiter, cs *mcp.ClientSession) <-chan string {
+	answer := callTool(ctx, cs, "wait")
 	<-w.started
 	return answer
 }

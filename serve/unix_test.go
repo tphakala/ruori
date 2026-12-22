@@ -65,6 +65,10 @@ func TestUnix(t *testing.T) {
 	answer := call(t.Context(), w, cs)
 
 	r.stop()
+	<-time.After(10 * time.Millisecond) // the drain begins
+	if err := Unix(t.Context(), socket, &HTTPOptions{Server: always(nil)}); err == nil || !strings.Contains(err.Error(), "another process is listening") {
+		t.Errorf("a second start during the drain returned %v, want an error", err)
+	}
 	w.release()
 	if got := receive(t, answer); got != "done" {
 		t.Errorf("the call returned %q, want its answer", got)

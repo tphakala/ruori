@@ -39,15 +39,18 @@ func common(drain time.Duration, logger *slog.Logger) (time.Duration, *slog.Logg
 	return drain, logger, nil
 }
 
-// inflight counts the calls that are running. After stop it admits no more and
-// reports when the last one has ended.
+// restTimeout is for what is left to do after the last call was answered. No call
+// waits for it.
+const restTimeout = time.Second
+
+// inflight counts the calls that are running, until drain waits for the last one.
 type inflight struct {
 	mu   sync.Mutex
 	n    int
-	idle func() // set by stop
+	idle chan struct{} // made by drain, closed when no call runs
 }
 
-// begin admits a call, which must then call end, or reports false after a stop.
+// begin admits a call, which must then call end, or reports false during a drain.
 func (f *inflight) begin() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -63,18 +66,37 @@ func (f *inflight) end() {
 	defer f.mu.Unlock()
 	f.n--
 	if f.n == 0 && f.idle != nil {
-		f.idle()
+		close(f.idle)
 	}
 }
 
-// stop admits no more calls and runs idle once when none is left. It is called
-// once. idle runs with the lock held, so it must not block or call back.
-func (f *inflight) stop(idle func()) {
+func (f *inflight) draining() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.idle != nil
+}
+
+// drain admits no more calls and waits for the running ones, at most for timeout.
+// The context it returns is for the rest of the stop: it ends after restTimeout,
+// or has ended already when calls are still running. It is called once.
+func (f *inflight) drain(ctx context.Context, timeout time.Duration, logger *slog.Logger) (rest context.Context, cancel context.CancelFunc) {
+	idle := make(chan struct{})
+	f.mu.Lock()
 	f.idle = idle
 	if f.n == 0 {
-		idle()
+		close(idle)
+	}
+	f.mu.Unlock()
+
+	ctx = context.WithoutCancel(ctx) // it was the cancel that asked for the stop
+	limit := time.NewTimer(timeout)
+	defer limit.Stop()
+	select {
+	case <-idle:
+		return context.WithTimeout(ctx, restTimeout)
+	case <-limit.C:
+		logger.WarnContext(ctx, "stopped with calls still running", "drain_timeout", timeout)
+		return context.WithTimeout(ctx, 0)
 	}
 }
 
