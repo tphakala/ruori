@@ -119,7 +119,7 @@ default:
 }
 ```
 
-An address other than loopback needs a token, or `AllowNoToken` behind a proxy that authenticates. There is no TLS; put a proxy in front for that. The tools do not see the stop, so give them the same context when they should end early.
+An address other than loopback needs a token, or `AllowNoToken` behind a proxy that authenticates. On a loopback address the token is optional, but without one every user of the machine can call the tools. There is no TLS; put a proxy in front for that. The tools do not see the stop, so give them the same context when they should end early.
 
 ## Requirements
 

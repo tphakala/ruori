@@ -34,12 +34,15 @@ type HTTPOptions struct {
 	Server func(*http.Request) *mcp.Server
 
 	// Token is the bearer token every request to /mcp must carry. "" means no
-	// token, which a listener that is not on a loopback address refuses.
+	// token: every user of the machine can then call the tools on a loopback
+	// address, and another address is refused.
 	Token string
 
 	// AllowNoToken lets a listener that is not on a loopback address run without
 	// a Token, because something else decides who can connect: a proxy that
-	// authenticates, or the mode of a unix socket given to [Listener].
+	// authenticates, or the mode of a unix socket given to [Listener]. The Host
+	// header is only checked on a loopback address. Elsewhere a web page can get
+	// through by DNS rebinding, unless the proxy checks it.
 	AllowNoToken bool
 
 	// Ready reports whether the server can do its work, for /ready. nil means
@@ -60,8 +63,9 @@ type HTTPOptions struct {
 	// connections after that can take 1 more second.
 	DrainTimeout time.Duration
 
-	// Logger gets refused requests, failed readiness checks, a drain that ran
-	// out, and what net/http and the SDK's handler log. nil means [slog.Default].
+	// Logger gets requests refused for their token or origin, failed readiness
+	// checks, a drain that ran out, and what net/http and the SDK's handler log.
+	// nil means [slog.Default].
 	Logger *slog.Logger
 }
 
@@ -97,8 +101,8 @@ func isControl(r rune) bool { return (r < ' ' && r != '\t') || r == '\x7f' }
 // so the next process can start after that.
 //
 // The endpoint is /mcp. /health answers while the process runs and /ready asks
-// [HTTPOptions.Ready]; neither needs the token. Requests a browser sends from
-// another origin are refused.
+// [HTTPOptions.Ready]; neither needs the token. A POST that a browser sends from
+// another origin is refused.
 func HTTP(ctx context.Context, addr string, opts *HTTPOptions) error {
 	o, err := opts.resolve()
 	if err != nil {
@@ -197,7 +201,12 @@ func (o *HTTPOptions) handler(streams context.Context, calls *inflight) http.Han
 		}
 		ready.ServeHTTP(w, r)
 	})
-	return http.NewCrossOriginProtection().Handler(mux)
+	origin := http.NewCrossOriginProtection()
+	origin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		o.Logger.WarnContext(r.Context(), "refused a request from another origin", "remote", r.RemoteAddr)
+		http.Error(w, "cross-origin request refused", http.StatusForbidden)
+	}))
+	return origin.Handler(mux)
 }
 
 func writeStatus(w http.ResponseWriter, code int, status string) {

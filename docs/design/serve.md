@@ -58,12 +58,12 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 
 ## Access
 
-- A request a browser sends from another origin is refused by `http.CrossOriginProtection`, on every route. It lets GET, HEAD and OPTIONS through (`net/http/csrf.go:136`), which start no call.
+- A POST or DELETE a browser sends from another origin is refused by `http.CrossOriginProtection`, with a 403 and a warning in the log. It lets GET, HEAD and OPTIONS through (`net/http/csrf.go:136`), which start no call but do reach `/health` and `/ready`.
 - `Token` is a bearer token for `/mcp`. The scheme is matched in any case. The credential is hashed before the constant-time comparison, so its length does not show either. A refusal is a 401 with `WWW-Authenticate: Bearer`, and the log holds the remote address only. A token that no request can match is an error at the start, and the error does not hold it.
-- The SDK's `auth.RequireBearerToken` is not used. It is made for OAuth: it sends the text of the verifier's error to the client (`auth/auth.go:147`) and wants an expiry time.
+- The SDK's `auth.RequireBearerToken` is not used. It is made for OAuth: it sends the text of the verifier's error to the client (`auth/auth.go:147`), and it wants an expiry time unless told otherwise.
 - A listener that is not on a loopback address needs a token. `AllowNoToken` turns that off, for a server behind a proxy that authenticates. The rule looks at the address the listener is bound to. A check of the configured name would need a lookup of its own, which can give another answer than the one of the bind.
 - A unix socket given to `Listener` falls under the same rule, because nothing says who can open it: a systemd socket unit makes one for every user unless `SocketMode` is set. `Unix` sets the mode itself, so it needs no token.
-- The SDK refuses a request that arrives on a loopback address with another `Host` (`mcp/streamable.go:367`), which stops DNS rebinding. It does not check other addresses.
+- The SDK refuses a request that arrives on a loopback address with another `Host` (`mcp/streamable.go:367`), which stops DNS rebinding. It does not check other addresses, so with `AllowNoToken` the proxy has to.
 
 ## Readiness
 
@@ -89,14 +89,15 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 - The SDK's stateless mode. No server uses it.
 - Signal handling.
 - A minimum length for the token. The server checks its own settings.
-- More routes, or another path for the endpoint.
+- More routes, or another path for the endpoint. One path for every server keeps client settings alike. jev-mcp and agy-mcp answer on every path today, so their clients have to move to `/mcp`.
 - Socket activation beyond `Listener`.
 
 ## Limits
 
 - A line that is no message breaks a stdio session while stdin stays open. If the only tool still running then is one whose call was cancelled, `Stdio` waits for it until a stop.
 - A client that sends `subscriptions/listen` in a session of an older protocol keeps a POST open, so the drain runs to its limit.
-- A stop does not close the HTTP sessions, for which the SDK has no method. When the drain has run out, handlers can still be running as well. The process is expected to exit.
+- A stop does not close the HTTP sessions, because the SDK's handler has no exported method for it. In a program that goes on running they stay until `SessionTimeout`, or for good when that is off. When the drain has run out, handlers can still be running as well.
 - A readiness check that never returns leaves `/ready` at 503 until the process restarts.
-- A proxy on the same machine has to send a loopback `Host`, or the SDK answers 403.
+- A proxy on the same machine has to send a loopback `Host`, or the SDK answers 403 and logs nothing.
+- Without a token every user of the machine can call the tools on a loopback port. `Unix` keeps them out.
 - A listening process whose queue of connections is full refuses a dial on macOS, so its socket looks abandoned. Two processes that start in the same instant can both take the path. A process that dies while it starts can leave a directory with a name that begins with `.s`. The kernel knows the socket under its temporary path, so tools such as `lsof` show that one.

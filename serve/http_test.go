@@ -552,7 +552,6 @@ func TestToken(t *testing.T) {
 }
 
 func TestCrossOrigin(t *testing.T) {
-	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().server)})
 	tests := []struct {
 		name, key, value string
 		want             int
@@ -569,8 +568,13 @@ func TestCrossOrigin(t *testing.T) {
 			if tt.key != "" {
 				header[tt.key] = tt.value
 			}
+			logger, log := newLog()
+			h := newHandler(t, &HTTPOptions{Server: always(newWaiter().server), Logger: logger})
 			if rec := request(t, h, http.MethodPost, "/mcp", header); rec.Code != tt.want {
 				t.Errorf("status = %d, want %d", rec.Code, tt.want)
+			}
+			if refused := tt.want == http.StatusForbidden; refused != strings.Contains(log.String(), "another origin") {
+				t.Errorf("status %d with this log:\n%s", tt.want, log)
 			}
 		})
 	}
