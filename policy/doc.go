@@ -2,7 +2,8 @@
 //
 // A server registers every tool with a [Class] and annotations that fit it
 // (see [Check]), under a [Policy] that names the enabled classes, toolsets and
-// allow and deny lists. A class made by [Custom] can require annotation hints
+// allow and deny lists, and the classes whose tools ask the user before they
+// run. A class made by [Custom] can require annotation hints
 // of its tools. The annotation presets [AnnotateRead],
 // [AnnotateCreate], [AnnotateIdempotentCreate], [AnnotateUpdate],
 // [AnnotateNonIdempotentUpdate] and [AnnotateDelete] build annotations that fit
@@ -22,7 +23,8 @@
 // listed nor callable, and a server that Install never saw is not covered. A
 // call hook runs around every call to an exposed tool, inside the seal and the
 // fence, with the tool's name and class. It can tell a failure of the handler,
-// marked with a [*HandlerError], from an argument the SDK refused.
+// marked with a [*HandlerError], from an argument the SDK refused and from a call
+// the user did not confirm, which matches [ErrNotConfirmed].
 // [Registrar.ClassOf] returns the class
 // a tool was declared with, [Registrar.Tools] lists every registered tool for a
 // test, and [Registrar.SchemaCache] is the cache to give a server built per

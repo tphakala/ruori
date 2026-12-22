@@ -36,12 +36,14 @@ type CallInfo struct {
 //
 //   - An error result whose GetError holds a [*HandlerError] is the handler's:
 //     an error it returned (a fence.Refuse error included) or an error result
-//     it built. The fence middleware has not handled it yet.
-//   - An error result without one is an argument the SDK refused, and the
-//     handler did not run, when nothing between this hook and the tool answered
-//     the call. A later hook, or middleware added to the server before Install,
-//     can also return one of its own, and after a dropped context so can the
-//     stack of an earlier Install (see the last paragraph).
+//     it built. The fence middleware has not handled it yet. [HandlerError] names
+//     the one case where [Policy].Confirm records it.
+//   - An error result without one is an argument the SDK refused, or a call the
+//     user did not confirm, whose error matches [ErrNotConfirmed]. The handler
+//     did not run, when nothing between this hook and the tool answered the
+//     call. A later hook, or middleware added to the server before Install, can
+//     also return one of its own, and after a dropped context so can the stack
+//     of an earlier Install (see the last paragraph).
 //   - A non-nil error is never a refused argument. It is a bare non-nil
 //     *jsonrpc.Error from the handler or the SDK, a failure the SDK returns as an
 //     error after the handler ran, such as an output that does not match the
@@ -59,6 +61,7 @@ type CallInfo struct {
 // error result without a HandlerError. A handler added with
 // [mcp.Server.AddTool] checks its own arguments, and its error arrives as err,
 // together with any result it returned (go-sdk v1.9.1 mcp/server.go:1074-1088).
+// Neither asks the user, whatever [Policy].Confirm says.
 //
 // The result is never nil when the error is nil.
 //
@@ -86,6 +89,12 @@ type CallInfo struct {
 // they see one call (the SDK adds its multi round-trip middleware in
 // [mcp.NewServer], before any middleware Install adds, and middleware added
 // later wraps the earlier: go-sdk v1.9.1 mcp/server.go:293, mcp/shared.go:130-133).
+// A tool that [Policy].Confirm covers asks the user this way. For such a tool
+// leave InputResponses and RequestState of the request unchanged too, pass on the
+// same arguments in every round, and do not call next twice: each call of next
+// needs a yes of its own. With a client that supports multi round-trip the tool
+// then runs and the user is asked again in every round, until the client gives up
+// (go-sdk's client after 10 rounds, go-sdk v1.9.1 mcp/mrtr.go:17).
 //
 // A hook can recover a handler's panic: the handler runs on the hook's
 // goroutine. Nothing else on the path recovers it.

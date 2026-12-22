@@ -29,6 +29,11 @@ func TestPolicyValidate(t *testing.T) {
 		{"empty deny", policy.Policy{Classes: read, Deny: []string{""}}, "deny"},
 		{"in allow and deny", policy.Policy{Classes: read, Allow: []string{"a", "x"}, Deny: []string{"x"}}, `"x"`},
 		{"one name with two bases", policy.Policy{Classes: []policy.Class{operate, policy.Custom("operate", policy.Delete)}}, "operate"},
+		{"confirm a class that is not enabled", policy.Policy{Classes: read, Confirm: []policy.Class{policy.Delete}}, ""},
+		{"nil class in confirm", policy.Policy{Classes: read, Confirm: []policy.Class{nil}}, "nil class"},
+		{"one name with two bases across classes and confirm", policy.Policy{
+			Classes: []policy.Class{operate}, Confirm: []policy.Class{policy.Custom("operate", policy.Delete)},
+		}, "class operate has two definitions"},
 		{
 			"one name with two sets of hints",
 			policy.Policy{Classes: []policy.Class{policy.Custom("operate", policy.Write, policy.NonDestructive), operate}},
@@ -80,15 +85,15 @@ func TestPolicyString(t *testing.T) {
 		want string
 	}{
 		{
-			policy.Policy{Classes: []policy.Class{policy.Read, policy.Write}, Deny: []string{"x"}},
-			"classes=read,write toolsets=all allow=all deny=x",
+			policy.Policy{Classes: []policy.Class{policy.Read, policy.Write}, Deny: []string{"x"}, Confirm: []policy.Class{policy.Delete, operate}},
+			"classes=read,write toolsets=all allow=all deny=x confirm=delete,operate",
 		},
 		{
 			policy.Policy{Classes: []policy.Class{policy.Read, operate}, Toolsets: []string{"ipam", "dns"}, Allow: []string{"a", "b"}},
-			"classes=read,operate toolsets=ipam,dns allow=a,b deny=none",
+			"classes=read,operate toolsets=ipam,dns allow=a,b deny=none confirm=none",
 		},
-		{policy.Policy{}, "classes=none toolsets=all allow=all deny=none"},
-		{policy.Policy{Classes: []policy.Class{nil}}, "classes=<nil> toolsets=all allow=all deny=none"},
+		{policy.Policy{}, "classes=none toolsets=all allow=all deny=none confirm=none"},
+		{policy.Policy{Classes: []policy.Class{nil}}, "classes=<nil> toolsets=all allow=all deny=none confirm=none"},
 	}
 	for _, tc := range cases {
 		if got := tc.p.String(); got != tc.want {

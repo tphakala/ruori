@@ -446,12 +446,13 @@ func TestRegistrarPanics(t *testing.T) {
 
 func TestHiddenToolSchemaErrorStillPanics(t *testing.T) {
 	t.Parallel()
-	// The input type has no JSON schema, so the SDK panics. It must do so for a
-	// hidden tool as it does for an exposed one: registration must not depend on
-	// the policy.
+	// The input type has no JSON schema, or the tool comes with a schema that has
+	// no JSON, so AddTool panics. It must do so for a hidden tool as it does for an
+	// exposed or a confirmed one: registration must not depend on the policy.
 	for name, p := range map[string]policy.Policy{
 		"read hides the tool":   {Classes: policy.AccessRead.Classes()},
 		"full exposes the tool": {Classes: policy.AccessFull.Classes()},
+		"the user is asked":     {Classes: policy.AccessFull.Classes(), Confirm: []policy.Class{policy.Delete}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -461,6 +462,11 @@ func TestHiddenToolSchemaErrorStillPanics(t *testing.T) {
 			}
 			mustPanic(t, "ipam_delete", func() {
 				policy.AddTool(r.Toolset("ipam"), policy.Delete, fixtureTool("ipam_delete", policy.AnnotateDelete("t")), h)
+			})
+			noJSON := fixtureTool("ipam_drop", policy.AnnotateDelete("t"))
+			noJSON.InputSchema = make(chan int)
+			mustPanic(t, "ipam_drop", func() {
+				policy.AddTool(r.Toolset("ipam"), policy.Delete, noJSON, calls{}.handlerFor("ipam_drop"))
 			})
 		})
 	}
@@ -762,26 +768,31 @@ func TestFinishRejectsAnotherDefinitionOfAPolicyClass(t *testing.T) {
 		}
 	}
 
-	r := newRegistrar(t, &policy.Policy{Classes: []policy.Class{policy.Read, listed}})
-	register(r)
-	err := r.Finish()
-	if err == nil {
-		t.Fatal("Finish = nil, want an error for the two other definitions")
-	}
 	const has = "has base write with DestructiveHint false"
 	want := []string{
 		`policy: tool "save_on_delete" has class local_file with base delete, but the policy's class of that name ` + has,
 		`policy: tool "save_without_hints" has class local_file with base write, but the policy's class of that name ` + has,
 	}
-	if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
-		t.Errorf("Finish = %q, want %q", got, want)
-	}
-	if errors.Is(err, policy.ErrUnknownTool) || errors.Is(err, policy.ErrUnknownToolset) {
-		t.Errorf("Finish = %v, want an error that matches neither sentinel", err)
+	for name, p := range map[string]*policy.Policy{
+		"Classes": {Classes: []policy.Class{policy.Read, listed}},
+		"Confirm": {Classes: policy.AccessRead.Classes(), Confirm: []policy.Class{listed}},
+	} {
+		r := newRegistrar(t, p)
+		register(r)
+		err := r.Finish()
+		if err == nil {
+			t.Fatalf("%s: Finish = nil, want an error for the two other definitions", name)
+		}
+		if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
+			t.Errorf("%s: Finish = %q, want %q", name, got, want)
+		}
+		if errors.Is(err, policy.ErrUnknownTool) || errors.Is(err, policy.ErrUnknownToolset) {
+			t.Errorf("%s: Finish = %v, want an error that matches neither sentinel", name, err)
+		}
 	}
 
 	// A policy that does not list the class has nothing to disagree with.
-	r = newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
 	register(r)
 	if err := r.Finish(); err != nil {
 		t.Errorf("Finish under a policy without the class = %v, want nil", err)

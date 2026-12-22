@@ -5,7 +5,7 @@
 // independent packages that consumers import one by one:
 //
 //   - policy: tool classes, annotation presets and a registrar that decides
-//     which tools a server exposes.
+//     which tools a server exposes and which of them ask the user first.
 //   - fence: an untrusted-data fence for tool and resource output.
 //   - mcptest: an in-memory client session helper, tool-quality checks and a
 //     golden file of the tool surface.

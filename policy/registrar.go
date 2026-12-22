@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -61,6 +62,7 @@ type registry struct {
 	toolsets map[string]bool // nil selects every toolset
 	allow    map[string]bool
 	deny     map[string]bool
+	confirm  map[Class]bool
 
 	declared   map[string]bool // toolsets named by Toolset
 	tools      map[string]toolEntry
@@ -70,6 +72,10 @@ type registry struct {
 	shadow     *mcp.Server      // holds every registered tool; created on first use
 	finished   bool
 	finishErr  error
+
+	// questions holds what the users of every server are being asked. It has
+	// its own lock.
+	questions *questions
 
 	// hooks holds the call hooks [Registrar.Use] added, in order. Use cannot
 	// add after Finish, so nothing changes the slice then.
@@ -109,16 +115,15 @@ func NewRegistrar(p *Policy, f *fence.Fence) (*Registrar, error) {
 		return nil, err
 	}
 	reg := &registry{
-		classes:  make(map[Class]bool, len(p.Classes)),
-		allow:    setOf(p.Allow),
-		deny:     setOf(p.Deny),
-		declared: map[string]bool{},
-		tools:    map[string]toolEntry{},
-		cache:    mcp.NewSchemaCache(),
-		fenceMW:  fenceMW,
-	}
-	for _, c := range p.Classes {
-		reg.classes[c] = true
+		classes:   setOf(p.Classes),
+		allow:     setOf(p.Allow),
+		deny:      setOf(p.Deny),
+		confirm:   setOf(p.Confirm),
+		declared:  map[string]bool{},
+		tools:     map[string]toolEntry{},
+		cache:     mcp.NewSchemaCache(),
+		fenceMW:   fenceMW,
+		questions: &questions{open: map[string]*question{}},
 	}
 	if len(p.Toolsets) > 0 {
 		reg.toolsets = setOf(p.Toolsets)
@@ -182,11 +187,17 @@ func (r *Registrar) Toolset(name string) *Registrar {
 // The handler's result is copied, not changed. An error it recorded with
 // SetError goes through fence.Inspectable too.
 //
+// A tool of a class that [Policy].Confirm covers asks the user before the
+// handler runs, once the SDK has accepted the arguments. The handler gets a copy
+// of the request without the answer. The question shows the arguments as JSON,
+// with the defaults of the tool's schema, and a call that takes more than 16 KiB
+// to show is refused.
+//
 // AddTool panics on a nil tool, a name that is not a valid MCP tool name (1 to
 // 128 bytes of ASCII letters, digits, "_", "-" and "."), a nil handler, a nil
 // or invalid class, nil annotations or annotations that do not fit the class
-// (see [Check]), a name that is already registered (exposed or hidden), and a
-// call after [Registrar.Finish].
+// (see [Check]), an input schema that has no JSON, a name that is already
+// registered (exposed or hidden), and a call after [Registrar.Finish].
 func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerFor[In, Out]) {
 	reg := r.registry()
 	reg.mu.Lock()
@@ -213,6 +224,15 @@ func AddTool[In, Out any](r *Registrar, c Class, t *mcp.Tool, h mcp.ToolHandlerF
 	h = markFailures(h)
 
 	tt := copyTool(t)
+	schema, err := json.Marshal(tt.InputSchema)
+	if err != nil {
+		panic(fmt.Sprintf("policy: AddTool %q: input schema: %v", t.Name, err))
+	}
+	// The policy lists c itself, or the built-in class c is based on: a class
+	// left out of Confirm by mistake would run its tools unasked.
+	if reg.confirm[c] || reg.confirm[c.Base()] {
+		h = confirmed(&tt, schema, reg.questions, h)
+	}
 	if reflect.TypeFor[In]() == reflect.TypeFor[any]() && tt.InputSchema == nil {
 		// The SDK would put a new *jsonschema.Schema here on every call
 		// (go-sdk v1.9.1 mcp/server.go:392-394), and a schema cache stores each
@@ -284,10 +304,11 @@ func copyTool(t *mcp.Tool) mcp.Tool {
 // [Registrar.Toolset] and [Registrar.Use] panic afterwards. The error joins
 // every Allow or Deny name that no tool has ([ErrUnknownTool]), every toolset
 // that no [Registrar.Toolset] call declared ([ErrUnknownToolset]), and every
-// tool whose class has the name of a policy class but another base or other
-// required hints, which would otherwise be hidden without a word, so one run
-// shows every mistake. That last error matches neither sentinel. Later calls
-// return the same result. A policy that exposes no tool is not an error.
+// tool whose class has the name of a class in Classes or Confirm but another
+// base or other required hints, which would otherwise be hidden, or run unasked,
+// without a word, so one run shows every mistake. That last error matches neither
+// sentinel. Later calls return the same result. A policy that exposes no tool is
+// not an error.
 func (r *Registrar) Finish() error {
 	reg := r.registry()
 	reg.mu.Lock()
@@ -326,11 +347,13 @@ func (r *Registrar) Finish() error {
 }
 
 // classConflicts returns an error for every registered tool whose class has the
-// name of a policy class but another definition.
+// name of a class in the policy's Classes or Confirm but another definition.
 func (reg *registry) classConflicts() []error {
-	listed := make(map[string]Class, len(reg.classes))
-	for c := range reg.classes {
-		listed[c.Name()] = c
+	listed := make(map[string]Class, len(reg.classes)+len(reg.confirm))
+	for _, classes := range []map[Class]bool{reg.classes, reg.confirm} {
+		for c := range classes {
+			listed[c.Name()] = c
+		}
 	}
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(reg.tools)) {
@@ -354,9 +377,10 @@ func (reg *registry) classConflicts() []error {
 // fences), then, when [Registrar.Use] added hooks, the hooks (see [CallHook]).
 // The seal is the outer one and answers a hidden name before the fence sees the
 // call, and the hooks run inside the fence, so what a hook returns is fenced
-// like what a handler returns. The seal's refusal is a bare protocol error,
-// which the fence leaves as it is, so the order does not change what a client
-// sees. The
+// like what a handler returns. When [Policy].Confirm lists a class, a last part
+// inside the hooks makes a refusal of a question that the SDK could not put to a
+// client of an older protocol. The seal's refusal is a bare protocol error, which
+// the fence leaves as it is, so the order does not change what a client sees. The
 // fence covers every request method: the error of a resource read or a prompt
 // on s is fenced too, and so is the error of a tool added to s under an exposed
 // name, which the seal lets through (see below).
@@ -366,7 +390,8 @@ func (reg *registry) classConflicts() []error {
 // put the tool on the server. A tool that is not exposed is also on no server
 // through Install, so a call to it is refused either way. The seal checks
 // names only: a tool added to s under an exposed name replaces the registered
-// one, and the seal lets it through. It filters each page after the SDK has
+// one, and the seal lets it through, without a question to the user whatever
+// [Policy].Confirm says. It filters each page after the SDK has
 // cut the page (go-sdk v1.9.1 mcp/server.go:1040-1046), so a server with a small
 // [mcp.ServerOptions] PageSize can answer a page with fewer tools than the
 // page size, or none, together with a cursor; a client that follows cursors
@@ -411,7 +436,7 @@ func (r *Registrar) finishedState(s *mcp.Server) frozen {
 	}
 	return frozen{
 		installers: reg.installers,
-		stack:      stack(stackKey{reg}, reg.exposedSet, reg.fenceMW, reg.hooks),
+		stack:      stack(stackKey{reg}, reg.exposedSet, reg.fenceMW, reg.hooks, len(reg.confirm) > 0),
 	}
 }
 
@@ -423,13 +448,17 @@ func (r *Registrar) finishedState(s *mcp.Server) frozen {
 type stackKey struct{ reg *registry }
 
 // stack returns the one receiving middleware [Registrar.Install] adds: the
-// seal, then the fence middleware, then the call hooks when there are any, the
-// seal outermost. When the context already carries key, an outer copy of this
-// stack is handling the call, and the call goes straight to next.
-func stack(key stackKey, exposed map[string]Class, fenceMW mcp.Middleware, hooks []CallHook) mcp.Middleware {
+// seal, then the fence middleware, then the call hooks when there are any, then
+// [unanswered] when a tool may ask the user, the seal outermost. When the context
+// already carries key, an outer copy of this stack is handling the call, and the
+// call goes straight to next.
+func stack(key stackKey, exposed map[string]Class, fenceMW mcp.Middleware, hooks []CallHook, asks bool) mcp.Middleware {
 	layers := []mcp.Middleware{seal(exposed), fenceMW}
 	if len(hooks) > 0 {
 		layers = append(layers, callHooks(exposed, hooks))
+	}
+	if asks {
+		layers = append(layers, unanswered)
 	}
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		h := next

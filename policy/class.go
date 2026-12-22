@@ -94,6 +94,8 @@ func (customClass) isClass()         {}
 // value everywhere: one with the same name and another base or other needs is
 // another class. [Policy.Validate] reports a mix within the policy, and
 // [Registrar.Finish] one between a tool's class and the policy's.
+// [Policy].Confirm is wider: a built-in class there covers the custom classes on
+// it.
 //
 // Custom panics on a name outside [a-z][a-z0-9_-]*, on a built-in name, on an
 // invalid base or hint, and on needs no annotations can meet: both values of one
