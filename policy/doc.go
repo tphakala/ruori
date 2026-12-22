@@ -19,7 +19,9 @@
 // to it some other way under a name the policy does not expose is neither
 // listed nor callable, and a server that Install never saw is not covered. A
 // call hook runs around every call to an exposed tool, inside the seal and the
-// fence, with the tool's name and class. [Registrar.ClassOf] returns the class
+// fence, with the tool's name and class. It can tell a failure of the handler,
+// marked with a [*HandlerError], from an argument the SDK refused.
+// [Registrar.ClassOf] returns the class
 // a tool was declared with, [Registrar.Tools] lists every registered tool for a
 // test, and [Registrar.SchemaCache] is the cache to give a server built per
 // request.

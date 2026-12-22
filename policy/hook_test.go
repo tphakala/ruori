@@ -361,6 +361,9 @@ func handlerErrorRows(errSentinel error) []outcomeRow {
 			if got.err != nil || got.res == nil || !got.res.IsError || !errors.Is(got.res.GetError(), errSentinel) {
 				return "want an error result that unwraps to the handler's error, and a nil error"
 			}
+			if failed, ok := errors.AsType[*policy.HandlerError](got.res.GetError()); !ok || failed.Error() != "wrapped: sentinel" {
+				return "want a *policy.HandlerError with the text of the handler's error"
+			}
 			return ""
 		}},
 		{"refuses", nil, func(got seen) string {
@@ -492,6 +495,146 @@ func TestHookRecoversHandlerPanic(t *testing.T) {
 	text, isError := callText(t, mcptest.Connect(t, installed(r)), "panics", nil)
 	if !isError || text != "internal error" {
 		t.Errorf("panics = %q (isError %v), want the refusal %q", text, isError, "internal error")
+	}
+}
+
+// A later hook that returns neither a result nor an error reaches an earlier
+// hook as an empty result, so the earlier hook can read it.
+func TestNextGivesAnEmptyResultForAHookThatReturnsNothing(t *testing.T) {
+	t.Parallel()
+	var tr trace
+	r := finishedRead(t, func(r *policy.Registrar) {
+		r.Use(func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+			res, err := next(ctx, req)
+			if res == nil {
+				tr.add(fmt.Sprintf("no result, error %v", err))
+				return res, err
+			}
+			tr.add(fmt.Sprintf("isError %v, %d content blocks, recorded %v, error %v", res.IsError, len(res.Content), res.GetError(), err))
+			return res, err
+		})
+		r.Use(func(context.Context, *mcp.CallToolRequest, policy.CallInfo, mcp.ToolHandler) (*mcp.CallToolResult, error) {
+			var none *mcp.CallToolResult
+			return none, nil
+		})
+		addRead(r, "tool", calls{}.handlerFor("tool"))
+	})
+	if err := callError(t, mcptest.Connect(t, installed(r)), "tool"); err != nil {
+		t.Fatalf("CallTool(tool) = %v, want nil", err)
+	}
+	if got, want := tr.get(), []string{"isError false, 0 content blocks, recorded <nil>, error <nil>"}; !slices.Equal(got, want) {
+		t.Errorf("the earlier hook got %q, want %q", got, want)
+	}
+}
+
+// answerFailures returns a hook that answers every failure of a tool with
+// reason and passes everything else through, as the hook of ExampleHandlerError
+// does.
+func answerFailures(reason string) policy.CallHook {
+	return func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		res, err := next(ctx, req)
+		if err == nil {
+			if _, ok := errors.AsType[*policy.HandlerError](res.GetError()); !ok {
+				return res, nil
+			}
+		}
+		return nil, fence.Refuse(reason)
+	}
+}
+
+// passContext returns a hook that passes next the context ctxFor makes of its
+// own.
+func passContext(ctxFor func(context.Context) context.Context) policy.CallHook {
+	return func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		return next(ctxFor(ctx), req)
+	}
+}
+
+// failingHandlers returns one handler for each way a handler can fail, and one
+// that succeeds under the name "succeeds".
+func failingHandlers() map[string]mcp.ToolHandlerFor[nameInput, any] {
+	returning := func(err error) mcp.ToolHandlerFor[nameInput, any] {
+		return func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
+			return nil, nil, err
+		}
+	}
+	var nilWire *jsonrpc.Error
+	return map[string]mcp.ToolHandlerFor[nameInput, any]{
+		"plain_error": returning(errors.New(forged)),
+		// The text the SDK writes for a refused argument starts like this.
+		"imitates_the_sdk":   returning(errors.New(`validating "arguments": ` + forged)),
+		"protocol_error":     returning(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "bare protocol error"}),
+		"nil_protocol_error": returning(nilWire),
+		"built_result": func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{IsError: true}, nil, nil
+		},
+		"built_with_set_error": func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
+			res := &mcp.CallToolResult{}
+			res.SetError(errors.New(forged))
+			return res, nil, nil
+		},
+		"succeeds": func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil, nil
+		},
+	}
+}
+
+// A hook can answer every failure of a handler with its own words and leave an
+// argument the SDK refused as it is, however the registrar's stack was installed.
+func TestHookAnswersHandlerFailuresOnly(t *testing.T) {
+	t.Parallel()
+	const reason = "the call failed"
+	cases := []struct {
+		name        string
+		installs    int
+		dropContext bool
+	}{
+		{"installed once", 1, false},
+		{"installed twice", 2, false},
+		// The mark is in the result, so it does not depend on the context.
+		{"installed twice, context dropped", 2, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			connect := func(installs int, hooks ...policy.CallHook) *mcp.ClientSession {
+				r := finishedRead(t, func(r *policy.Registrar) {
+					for _, h := range hooks {
+						r.Use(h)
+					}
+					for name, h := range failingHandlers() {
+						addRead(r, name, h)
+					}
+				})
+				s := newServer()
+				for range installs {
+					r.Install(s)
+				}
+				return mcptest.Connect(t, s)
+			}
+			hooks := []policy.CallHook{answerFailures(reason)}
+			if tc.dropContext {
+				drop := func(context.Context) context.Context { return t.Context() }
+				// Added last, so it is below the hook that reads the mark.
+				hooks = append(hooks, passContext(drop))
+			}
+			hooked, unhooked := connect(tc.installs, hooks...), connect(1)
+
+			valid, refused := map[string]any{"name": "x"}, map[string]any{"name": 7}
+			for name := range failingHandlers() {
+				wantText, wantError := reason, true
+				if name == "succeeds" {
+					wantText, wantError = callText(t, unhooked, name, valid)
+				}
+				if text, isError := callText(t, hooked, name, valid); text != wantText || isError != wantError {
+					t.Errorf("%s = %q (isError %v), want %q (isError %v)", name, text, isError, wantText, wantError)
+				}
+				wantText, wantError = callText(t, unhooked, name, refused)
+				if text, isError := callText(t, hooked, name, refused); text != wantText || isError != wantError {
+					t.Errorf("%s with a refused argument = %q (isError %v), want it unchanged: %q (isError %v)", name, text, isError, wantText, wantError)
+				}
+			}
+		})
 	}
 }
 

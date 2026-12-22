@@ -1,7 +1,9 @@
 package policy_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -280,6 +282,7 @@ type hookView struct {
 	inChain bool // errors.Is matched an error in no chain
 	trap    bool // errors.AsType found a *nilTrapError
 	marshal bool // errors.AsType found a *fence.MarshalError
+	marked  bool // errors.AsType found a *policy.HandlerError
 }
 
 // viewHookError reads err the way a hook may, with errors.Is and errors.AsType.
@@ -290,6 +293,7 @@ func viewHookError(err, is error) hookView {
 	}
 	_, v.trap = errors.AsType[*nilTrapError](err)
 	_, v.marshal = errors.AsType[*fence.MarshalError](err)
+	_, v.marked = errors.AsType[*policy.HandlerError](err)
 	return v
 }
 
@@ -312,15 +316,13 @@ func TestCallHookInspectsErrorsHoldingNilPointers(t *testing.T) {
 		{"joined_sentinel", errors.Join((*nilTrapError)(nil), errSentinel), errSentinel},
 		{"wrapped_joined_sentinel", &wrapError{text: "ok", cause: errors.Join((*nilTrapError)(nil), errSentinel)}, errSentinel},
 	}
+	is := map[string]error{}
 	for _, tt := range tests {
+		is[tt.tool] = tt.is
 		policy.AddTool(r, policy.Read, fixtureTool(tt.tool, policy.AnnotateRead(tt.tool)),
 			func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 				return nil, nil, tt.err
 			})
-	}
-	is := map[string]error{}
-	for _, tt := range tests {
-		is[tt.tool] = tt.is
 	}
 	var (
 		mu   sync.Mutex
@@ -359,16 +361,19 @@ func TestCallHookInspectsErrorsHoldingNilPointers(t *testing.T) {
 			t.Errorf("%s: errors.AsType found a *nilTrapError in the hook", tt.tool)
 		case tt.tool == "nil_bare" && !got.marshal:
 			t.Errorf("%s: the hook saw a nil pointer that is not a *fence.MarshalError", tt.tool)
+		case !got.marked:
+			t.Errorf("%s: the hook saw no *policy.HandlerError", tt.tool)
 		}
 	}
 }
 
-// An error a handler records on the result it returns is not inspected for the
-// hooks: they see the value the handler set, and the fence middleware outside
-// them still gives the client the replacement's text.
-func TestCallHookSeesRecordedErrorAsSet(t *testing.T) {
+// The error a handler records on an error result it returns is inspected before
+// the hooks see it: they find a *policy.HandlerError and can call errors.Is and
+// errors.AsType on it, and the client gets the replacement's text.
+func TestCallHookInspectsRecordedErrors(t *testing.T) {
 	t.Parallel()
-	recorded := &wrapError{text: "ok", cause: errors.Join((*nilTrapError)(nil), errors.New(forged))}
+	upstream := errors.New(forged)
+	recorded := &wrapError{text: "ok", cause: errors.Join((*nilTrapError)(nil), upstream)}
 	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
 	policy.AddTool(r, policy.Read, fixtureTool("recorded", policy.AnnotateRead("recorded")),
 		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
@@ -378,13 +383,13 @@ func TestCallHookSeesRecordedErrorAsSet(t *testing.T) {
 		})
 	var (
 		mu  sync.Mutex
-		saw error
+		got hookView
 	)
 	r.Use(func(ctx context.Context, req *mcp.CallToolRequest, _ policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
 		res, err := next(ctx, req)
 		if res != nil {
 			mu.Lock()
-			saw = res.GetError()
+			got = viewHookError(res.GetError(), upstream)
 			mu.Unlock()
 		}
 		return res, err
@@ -400,8 +405,99 @@ func TestCallHookSeesRecordedErrorAsSet(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// The exact value, not an error that wraps or matches it.
-	if any(saw) != any(recorded) {
-		t.Errorf("the hook saw %v (%T), want the error the handler recorded", saw, saw)
+	if want := (hookView{matched: true, marked: true}); got != want {
+		t.Errorf("the hook saw %+v, want %+v", got, want)
+	}
+}
+
+// panicError is an error whose Error method panics.
+type panicError struct{}
+
+func (panicError) Error() string { panic("panicError: Error was called") }
+
+// Marking an error result a handler built does not change what the client gets
+// of it, and does not change the handler's own value.
+func TestHandlerErrorResultIsKept(t *testing.T) {
+	t.Parallel()
+	text := func(s string) []mcp.Content { return []mcp.Content{&mcp.TextContent{Text: s}} }
+	shared := &mcp.CallToolResult{IsError: true, Content: text("shared")}
+	sharedBlock := shared.Content[0]
+	tests := []struct {
+		tool  string
+		build func() *mcp.CallToolResult
+		want  []mcp.Content
+	}{
+		{"no_content", func() *mcp.CallToolResult { return &mcp.CallToolResult{IsError: true} }, []mcp.Content{}},
+		// SetError reads the error's text only for a result with no content.
+		{"no_content_error_panics", func() *mcp.CallToolResult {
+			res := &mcp.CallToolResult{Content: text("cleared below")}
+			res.SetError(panicError{})
+			res.Content = nil
+			return res
+		}, []mcp.Content{}},
+		{"image", func() *mcp.CallToolResult {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.ImageContent{Data: []byte("png"), MIMEType: "image/png"}}}
+		}, []mcp.Content{&mcp.ImageContent{Data: []byte("png"), MIMEType: "image/png"}}},
+		// The text names the nil pointer's type, not the type of the mark.
+		{"nil_recorded", func() *mcp.CallToolResult {
+			res := &mcp.CallToolResult{Content: text("own content")}
+			res.SetError((*nilTrapError)(nil))
+			return res
+		}, text("fence: cannot marshal *policy_test.nilTrapError")},
+		{"shared_result", func() *mcp.CallToolResult { return shared }, text(testFence.Text("shared"))},
+	}
+	r := newRegistrar(t, &policy.Policy{Classes: policy.AccessRead.Classes()})
+	for _, tt := range tests {
+		addRead(r, tt.tool, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return tt.build(), nil, nil
+		})
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	cs := mcptest.Connect(t, installed(r))
+
+	// Twice, so the second call sees what the first one left of a shared result.
+	for range 2 {
+		for _, tt := range tests {
+			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tt.tool})
+			if err != nil {
+				t.Fatalf("CallTool(%s) = %v, want a result", tt.tool, err)
+			}
+			got, err := json.Marshal(res.Content)
+			if err != nil {
+				t.Fatalf("Marshal(%s content): %v", tt.tool, err)
+			}
+			want, err := json.Marshal(tt.want)
+			if err != nil {
+				t.Fatalf("Marshal(%s want): %v", tt.tool, err)
+			}
+			if !res.IsError || !bytes.Equal(got, want) {
+				t.Errorf("%s content = %s (isError %v), want %s", tt.tool, got, res.IsError, want)
+			}
+		}
+	}
+	if shared.GetError() != nil || len(shared.Content) != 1 || shared.Content[0] != sharedBlock {
+		t.Errorf("the handler's result changed: content %v, recorded %v", shared.Content, shared.GetError())
+	}
+}
+
+func TestHandlerErrorZeroAndNil(t *testing.T) {
+	t.Parallel()
+	var none *policy.HandlerError
+	for _, tc := range []struct {
+		name string
+		err  *policy.HandlerError
+		want string
+	}{
+		{"nil receiver", none, "<nil>"},
+		{"zero value", &policy.HandlerError{}, "policy: the handler returned an error result that records no error"},
+	} {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("%s: Error() = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := tc.err.Unwrap(); got != nil {
+			t.Errorf("%s: Unwrap() = %v, want nil", tc.name, got)
+		}
 	}
 }

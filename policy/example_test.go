@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -154,4 +155,87 @@ func ExampleRegistrar_Use() {
 		panic(err)
 	}
 	r.Install(mcp.NewServer(&mcp.Implementation{Name: "inventory", Version: "v1"}, nil))
+}
+
+// ExampleHandlerError shows a hook that answers every failure of a tool with
+// the server's own words and leaves an argument the SDK refused as it is, so
+// the client can read what to correct.
+func ExampleHandlerError() {
+	const reason = "the inventory call failed"
+	r, err := policy.NewRegistrar(&policy.Policy{Classes: policy.AccessRead.Classes()}, fence.MustNew("inventory", ""))
+	if err != nil {
+		panic(err)
+	}
+	// Added last, so it runs closest to the tool and replaces no other hook's
+	// answer.
+	r.Use(func(ctx context.Context, req *mcp.CallToolRequest, info policy.CallInfo, next mcp.ToolHandler) (*mcp.CallToolResult, error) {
+		res, err := next(ctx, req)
+		if err == nil {
+			failed, ok := errors.AsType[*policy.HandlerError](res.GetError())
+			if !ok {
+				return res, nil // a success, or an argument the SDK refused
+			}
+			err = failed
+		}
+		slog.Debug("tool failed", "tool", info.Name, "err", err)
+		return nil, fence.Refuse(reason)
+	})
+	policy.AddTool(r, policy.Read, &mcp.Tool{
+		Name:        "list_hosts",
+		Description: "Lists the hosts in a space with their addresses.",
+		Annotations: policy.AnnotateRead("Hosts in a space"),
+	}, func(context.Context, *mcp.CallToolRequest, hostsInput) (*mcp.CallToolResult, any, error) {
+		return nil, nil, errors.New("GET https://inventory.example/hosts?key=secret: connection refused")
+	})
+	if err := r.Finish(); err != nil {
+		panic(err)
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "inventory", Version: "v1"}, nil)
+	r.Install(s)
+
+	// The handler fails for the first call. The SDK refuses the argument of the
+	// second.
+	for _, args := range []map[string]any{{"space": "lab"}, {"space": 7}} {
+		text := callExample(s, "list_hosts", args)
+		fmt.Println("fixed reason:", text == reason)
+		fmt.Println("validation message:", strings.Contains(text, "validating"))
+	}
+
+	// Output:
+	// fixed reason: true
+	// validation message: false
+	// fixed reason: false
+	// validation message: true
+}
+
+// exampleCtx is the context of the examples, which have no *testing.T to take
+// one from.
+var exampleCtx = context.Background()
+
+// callExample calls a tool of s over an in-memory session and returns the text
+// of the result.
+func callExample(s *mcp.Server, tool string, args map[string]any) string {
+	ctx := exampleCtx
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ss, err := s.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = ss.Close() }()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v1"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = cs.Close() }()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		panic(err)
+	}
+	var texts []string
+	for _, c := range res.Content {
+		if text, ok := c.(*mcp.TextContent); ok {
+			texts = append(texts, text.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }

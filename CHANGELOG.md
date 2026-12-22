@@ -9,6 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `fence`: `Fence.FitCount` fits any value a server can cut by a count to a byte budget: it returns the fenced text of `build(k)` for the largest `k` that fits, and that `k`. It takes a minimum count and returns `ErrOverBudget` when that does not fit. The examples cover a minimum, several lists under one budget, and a string cut by runes without a marker. `Fit` and `FitString` use the same search and are unchanged.
+- `policy`: `HandlerError` marks the error results that come from a tool's handler, so a `CallHook` can tell them from an argument the SDK refused: `errors.AsType[*policy.HandlerError](res.GetError())`. `AddTool` records it for an error the handler returns and for an error result it builds, with or without `SetError`. Apart from corner cases of a recorded error that holds a nil pointer, what a client sees does not change.
+
+### Changed
+
+- `policy`: a call hook gets the error of a handler registered with `AddTool` inside a `*HandlerError`, so compare it with `errors.Is` and `errors.As`, not with `==` or a type assertion. An error the handler recorded with `SetError` on an error result now goes through `fence.Inspectable` before hooks see it.
+
+### Fixed
+
+- `policy`: the `next` of a call hook returns an empty result when a later hook returns neither a result nor an error, as the `CallHook` doc says. It returned a nil result with a nil error.
 
 ## [0.2.0] - 2026-12-20
 

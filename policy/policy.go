@@ -74,13 +74,13 @@ func validateClasses(classes []Class) []error {
 // "classes=read,write toolsets=all allow=all deny=x". A nil policy is "<nil>".
 func (p *Policy) String() string {
 	if p == nil {
-		return "<nil>"
+		return nilText
 	}
 	names := make([]string, len(p.Classes))
 	for i, c := range p.Classes {
 		switch c.(type) {
 		case nil:
-			names[i] = "<nil>"
+			names[i] = nilText
 		case Base, customClass:
 			names[i] = c.Name()
 		default:
@@ -108,3 +108,6 @@ func setOf(items []string) map[string]bool {
 	}
 	return set
 }
+
+// nilText is how a nil value prints.
+const nilText = "<nil>"
