@@ -36,7 +36,8 @@ type HTTPOptions struct {
 	Token string
 
 	// AllowNoToken lets a listener that is not on a loopback address run without
-	// a Token, for a server behind a proxy that authenticates.
+	// a Token, because something else decides who can connect: a proxy that
+	// authenticates, or the mode of a unix socket given to [Listener].
 	AllowNoToken bool
 
 	// Ready reports whether the server can do its work, for /ready. nil means
@@ -109,6 +110,10 @@ func HTTP(ctx context.Context, addr string, opts *HTTPOptions) error {
 
 // Listener is [HTTP] on a listener the caller made, for example one passed in by
 // systemd. It closes ln before it returns, whatever it returns.
+//
+// A unix socket needs a Token or AllowNoToken here, because its mode is not known
+// to be safe: systemd makes a socket every user can open, unless SocketMode says
+// otherwise.
 func Listener(ctx context.Context, ln net.Listener, opts *HTTPOptions) error {
 	o, err := opts.resolve()
 	if err != nil {
@@ -120,8 +125,8 @@ func Listener(ctx context.Context, ln net.Listener, opts *HTTPOptions) error {
 
 func (o *HTTPOptions) run(ctx context.Context, ln net.Listener) error {
 	defer func() { _ = ln.Close() }()
-	if o.Token == "" && !o.AllowNoToken && !isLocal(ln.Addr()) {
-		return fmt.Errorf("serve: %s is not a loopback address: set Token, or AllowNoToken when a proxy authenticates", ln.Addr())
+	if o.Token == "" && !o.AllowNoToken && !isLoopback(ln.Addr()) {
+		return fmt.Errorf("serve: %s is not a loopback address: set Token, or AllowNoToken when something else decides who can connect", ln.Addr())
 	}
 
 	streams, endStreams := context.WithCancel(context.WithoutCancel(ctx))
@@ -160,17 +165,9 @@ func (o *HTTPOptions) run(ctx context.Context, ln net.Listener) error {
 	return nil
 }
 
-// isLocal reports whether only this machine can reach addr. The mode of the file
-// guards a unix socket.
-func isLocal(addr net.Addr) bool {
-	switch a := addr.(type) {
-	case *net.TCPAddr:
-		return a.IP.IsLoopback()
-	case *net.UnixAddr:
-		return true
-	default:
-		return false
-	}
+func isLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP.IsLoopback()
 }
 
 func (o *HTTPOptions) handler(streams context.Context, posts *inflight) http.Handler {

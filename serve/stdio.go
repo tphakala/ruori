@@ -25,9 +25,6 @@ type StdioOptions struct {
 // Stdio serves one session on stdin and stdout until ctx is cancelled or the
 // client closes stdin. Both return nil. When the client closes stdin the SDK
 // cancels the running calls and drops their answers.
-//
-// Stdio adds a receiving middleware to server and stops admitting calls through
-// it at the stop, so a server that ran here cannot be served again.
 func Stdio(ctx context.Context, server *mcp.Server, opts *StdioOptions) error {
 	return session(ctx, server, &mcp.StdioTransport{}, opts)
 }
@@ -48,7 +45,7 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 	server.AddReceivingMiddleware(countCalls(&calls))
 	// Not Server.Run: it closes the session as soon as ctx ends, and a closing
 	// session drops the answers of the running calls.
-	ss, err := server.Connect(ctx, transport, nil)
+	ss, err := server.Connect(context.WithValue(ctx, callsKey{}, &calls), transport, nil)
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -86,13 +83,18 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 	return nil
 }
 
+// callsKey marks the contexts of one session. A middleware belongs to the server,
+// which can have other sessions, before, after and next to this one.
+type callsKey struct{}
+
 // countCalls counts a call until its answer is on the wire. The SDK cancels the
 // context of a request after it has written the response, not when the handler
 // returns (go-sdk v1.9.1 internal/jsonrpc2/conn.go:750 and :770).
 func countCalls(calls *inflight) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method == "subscriptions/listen" { // answers only when the session closes
+			// subscriptions/listen answers only when the session closes.
+			if ctx.Value(callsKey{}) != calls || method == "subscriptions/listen" {
 				return next(ctx, method, req)
 			}
 			if !calls.begin() {

@@ -60,7 +60,7 @@ func TestUnix(t *testing.T) {
 	leaveStale(t, socket)
 	w := newWaiter()
 	t.Cleanup(w.release)
-	r := startUnix(t, &HTTPOptions{Server: always(w.Server)})
+	r := startUnix(t, &HTTPOptions{Server: always(w.server)})
 	cs, _ := connect(t, "http://any-host/mcp", &http.Transport{DialContext: dialUnix})
 	answer := call(t.Context(), w, cs)
 

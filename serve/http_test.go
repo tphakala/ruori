@@ -78,7 +78,7 @@ func TestHTTPDrain(t *testing.T) {
 		logger, log := newLog()
 		ln := newPipeListener()
 		r := start(t, func(ctx context.Context) error {
-			return Listener(ctx, ln, &HTTPOptions{Server: always(w.Server), Logger: logger})
+			return Listener(ctx, ln, &HTTPOptions{Server: always(w.server), Logger: logger})
 		})
 		transport := &http.Transport{DialContext: ln.dial}
 		cs, stream := connect(t, "http://server/mcp", transport)
@@ -109,16 +109,18 @@ func TestHTTPDrain(t *testing.T) {
 		if log.warnings() != 0 {
 			t.Errorf("unexpected warnings:\n%s", log)
 		}
-		closeSessions(w.Server)
+		closeSessions(w.server)
 	})
 }
 
-// closeSessions ends the goroutines of the sessions, so that a bubble can end. A
-// stop leaves them to the exit of the process.
-func closeSessions(s *mcp.Server) {
+// closeSessions ends the goroutines of the sessions, so that a bubble can end,
+// and reports whether there was one. A stop leaves them to the exit of the process.
+func closeSessions(s *mcp.Server) (open bool) {
 	for ss := range s.Sessions() {
+		open = true
 		_ = ss.Close()
 	}
+	return open
 }
 
 func TestHTTPLimits(t *testing.T) {
@@ -139,7 +141,7 @@ func TestHTTPLimits(t *testing.T) {
 				ln := newPipeListener()
 				logger, _ := newLog()
 				start(t, func(ctx context.Context) error {
-					return Listener(ctx, ln, &HTTPOptions{Server: always(newWaiter().Server), Logger: logger})
+					return Listener(ctx, ln, &HTTPOptions{Server: always(newWaiter().server), Logger: logger})
 				})
 				conn, err := ln.dial(t.Context(), "", "")
 				if err != nil {
@@ -169,7 +171,7 @@ func TestHTTPLimits(t *testing.T) {
 func TestHTTPClientGone(t *testing.T) {
 	w := newWaiter()
 	t.Cleanup(w.release)
-	r, addr := startHTTP(t, &HTTPOptions{Server: always(w.Server)})
+	r, addr := startHTTP(t, &HTTPOptions{Server: always(w.server)})
 	cs, _ := connect(t, "http://"+addr+"/mcp", http.DefaultTransport)
 	ctx, leave := context.WithCancel(t.Context())
 	answer := call(ctx, w, cs)
@@ -186,7 +188,7 @@ func TestHTTPDrainTimeout(t *testing.T) {
 	w := newWaiter()
 	t.Cleanup(w.release)
 	logger, log := newLog()
-	r, addr := startHTTP(t, &HTTPOptions{Server: always(w.Server), DrainTimeout: 50 * time.Millisecond, Logger: logger})
+	r, addr := startHTTP(t, &HTTPOptions{Server: always(w.server), DrainTimeout: 50 * time.Millisecond, Logger: logger})
 	cs, _ := connect(t, "http://"+addr+"/mcp", http.DefaultTransport)
 	answer := call(t.Context(), w, cs)
 
@@ -229,7 +231,7 @@ func (l *pipeListener) Close() error {
 	return nil
 }
 
-func (*pipeListener) Addr() net.Addr { return &net.UnixAddr{Name: "pipe", Net: "unix"} }
+func (*pipeListener) Addr() net.Addr { return tcpAddr("127.0.0.1") }
 
 func (l *pipeListener) dial(context.Context, string, string) (net.Conn, error) {
 	client, server := net.Pipe()
@@ -313,7 +315,8 @@ func TestListenerAddress(t *testing.T) {
 		{"loopback v4", tcpAddr("127.0.0.1"), &open, true},
 		{"another loopback v4", tcpAddr("127.8.8.8"), &open, true},
 		{"loopback v6", tcpAddr("::1"), &open, true},
-		{"unix", &net.UnixAddr{Name: "mcp.sock", Net: "unix"}, &open, true},
+		{"unix", &net.UnixAddr{Name: socket, Net: "unix"}, &open, false},
+		{"unix, allowed", &net.UnixAddr{Name: socket, Net: "unix"}, &allowed, true},
 		{"wildcard v4", tcpAddr("0.0.0.0"), &open, false},
 		{"wildcard v6", tcpAddr("::"), &open, false},
 		{"no IP", &net.TCPAddr{Port: 80}, &open, false},
@@ -348,7 +351,7 @@ func TestStoppedBeforeStart(t *testing.T) {
 		"address": func(ctx context.Context) error { return HTTP(ctx, "127.0.0.1:0", opts) },
 		"unix":    func(ctx context.Context) error { return Unix(ctx, socket, opts) },
 		"stale":   func(ctx context.Context) error { return Unix(ctx, "stale.sock", opts) },
-		"stdio":   func(ctx context.Context) error { return session(ctx, newWaiter().Server, server, nil) },
+		"stdio":   func(ctx context.Context) error { return session(ctx, newWaiter().server, server, nil) },
 	}
 	for name, run := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -397,7 +400,7 @@ func TestOptions(t *testing.T) {
 	if err := Unix(t.Context(), "", nil); err == nil || !strings.Contains(err.Error(), "Server") {
 		t.Errorf("Unix without options returned %v, want an error about Server", err)
 	}
-	if err := Stdio(t.Context(), newWaiter().Server, &StdioOptions{DrainTimeout: -1}); err == nil {
+	if err := Stdio(t.Context(), newWaiter().server, &StdioOptions{DrainTimeout: -1}); err == nil {
 		t.Error("a negative drain timeout for Stdio is not an error")
 	}
 }
@@ -433,7 +436,7 @@ func request(tb testing.TB, h http.Handler, method, path string, header map[stri
 func TestToken(t *testing.T) {
 	const token = "s3cret-token"
 	logger, log := newLog()
-	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().Server), Token: token, Logger: logger})
+	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().server), Token: token, Logger: logger})
 	tests := []struct {
 		name, authorization string
 		want                int
@@ -477,7 +480,7 @@ func TestToken(t *testing.T) {
 }
 
 func TestCrossOrigin(t *testing.T) {
-	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().Server)})
+	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().server)})
 	tests := []struct {
 		name, key, value string
 		want             int
@@ -502,7 +505,7 @@ func TestCrossOrigin(t *testing.T) {
 }
 
 func TestMaxBodyBytes(t *testing.T) {
-	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().Server), MaxBodyBytes: 10})
+	h := newHandler(t, &HTTPOptions{Server: always(newWaiter().server), MaxBodyBytes: 10})
 	if rec := request(t, h, http.MethodPost, "/mcp", nil); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("a body over the limit got %d, want 413", rec.Code)
 	}
@@ -522,18 +525,13 @@ func TestSessionTimeout(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s := newWaiter().Server
+				s := newWaiter().server
 				h := newHandler(t, &HTTPOptions{Server: always(s), SessionTimeout: tt.timeout})
 				if rec := request(t, h, http.MethodPost, "/mcp", nil); rec.Code != http.StatusOK {
 					t.Fatalf("initialize got %d", rec.Code)
 				}
 				synctest.Sleep(tt.idle)
-				open := false
-				for ss := range s.Sessions() {
-					open = true
-					_ = ss.Close()
-				}
-				if open != tt.want {
+				if open := closeSessions(s); open != tt.want {
 					t.Errorf("session open after %v: %t, want %t", tt.idle, open, tt.want)
 				}
 			})

@@ -22,6 +22,7 @@ A runner blocks until its context is cancelled. That is a requested stop, so it 
 `Server.Run` closes the session as soon as its context ends (`mcp/server.go:1497`), and a session that is closing refuses to write (`internal/jsonrpc2/conn.go:792`), so the answers of the running calls are lost. `Stdio` keeps the session open instead, refuses new calls, waits for the running ones, and then closes it.
 
 - A receiving middleware counts the calls. The handler's return is too early to end the count, because the answer is marshaled and written after it. The SDK cancels the context of a request once its answer is written (`internal/jsonrpc2/conn.go:750` and `:770`), so the count ends there.
+- The middleware belongs to the server, so it counts and refuses only the calls of its own session. The server can have other sessions, and `Stdio` can serve it again.
 - `subscriptions/listen` is not counted. It answers only when the session closes.
 - The session keeps reading during the drain, so a tool that asks the client a question gets the answer.
 - When the client closes stdin, the SDK cancels the running calls and drops their answers (`internal/jsonrpc2/conn.go:587`). `Stdio` returns nil.
@@ -47,6 +48,8 @@ The bodies hold nothing else, because these two routes need no token.
 2. The POST requests that are running finish.
 3. The event streams end.
 
+The listener is closed first so that the next process can take the address during the drain.
+
 A client keeps an event stream open for as long as it is connected, so `http.Server.Shutdown` alone always waits for the whole timeout. The streams come last because a go-sdk client tries 5 times to reconnect a stream that ended (`mcp/streamable.go:2250`) and then fails the session, with every call that is still running.
 
 The count is of requests, not of tools. A tool whose client has gone runs on in the SDK, and nobody can get its answer, so it does not hold up the stop.
@@ -59,6 +62,7 @@ A request that arrives on an open connection during the stop is mostly dropped b
 - `Token` is a bearer token for `/mcp`. The scheme is matched in any case. The credential is hashed before the constant-time comparison, so its length does not show either. A refusal is a 401 with `WWW-Authenticate: Bearer`, and the log holds the remote address only. A token that no request can match is an error at the start, and the error does not hold it.
 - The SDK's `auth.RequireBearerToken` is not used. It is made for OAuth: it sends the text of the verifier's error to the client (`auth/auth.go:147`) and wants an expiry time.
 - A listener that is not on a loopback address needs a token. `AllowNoToken` turns that off, for a server behind a proxy that authenticates. The rule looks at the address the listener is bound to. A check of the configured name would need a lookup of its own, which can give another answer than the one of the bind.
+- A unix socket given to `Listener` falls under the same rule, because nothing says who can open it: a systemd socket unit makes one for every user unless `SocketMode` is set. `Unix` sets the mode itself, so it needs no token.
 - The SDK refuses a request that arrives on a loopback address with another `Host` (`mcp/streamable.go:367`), which stops DNS rebinding. It does not check other addresses.
 
 ## Readiness
@@ -92,8 +96,7 @@ A request that arrives on an open connection during the stop is mostly dropped b
 
 - Over HTTP a tool that asks the client a question during the stop waits in vain, because the answer is a new request. The drain runs to its limit.
 - A client that sends `subscriptions/listen` in a session of an older protocol keeps a POST open, so the drain runs to its limit.
-- When the drain has run out, handlers can still be running when the runner returns. HTTP sessions are not closed. The process is expected to exit.
-- A server that ran in `Stdio` refuses calls afterwards, so it cannot be served again.
+- A stop does not close the HTTP sessions, for which the SDK has no method. When the drain has run out, handlers can still be running as well. The process is expected to exit.
 - A readiness check that ignores its context blocks `/ready`.
 - A proxy on the same machine has to send a loopback `Host`, or the SDK answers 403.
 - A listening process whose queue of connections is full refuses a dial on macOS, so its socket looks abandoned. Two processes that start in the same instant can both take the path. A process that dies while it starts can leave a directory with a name that begins with `.s`.

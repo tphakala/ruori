@@ -107,7 +107,7 @@ func TestStdioIdle(t *testing.T) {
 	for _, version := range []string{"2025-11-25", "2026-07-28"} {
 		t.Run(version, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, _ := startSession(t, newWaiter().Server, nil, version)
+				r, _ := startSession(t, newWaiter().server, nil, version)
 				synctest.Wait()
 				begin := time.Now()
 				r.stop()
@@ -128,12 +128,12 @@ func TestStdioDrainTimeout(t *testing.T) {
 		w := newWaiter()
 		defer w.release()
 		late := 0
-		addTool(w.Server, "late", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		addTool(w.server, "late", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			late++
 			return &mcp.CallToolResult{}, nil
 		})
 		logger, log := newLog()
-		r, cs := startSession(t, w.Server, &StdioOptions{DrainTimeout: timeout, Logger: logger}, "2025-11-25")
+		r, cs := startSession(t, w.server, &StdioOptions{DrainTimeout: timeout, Logger: logger}, "2025-11-25")
 		call(t.Context(), w, cs)
 
 		begin := time.Now()
@@ -154,6 +154,30 @@ func TestStdioDrainTimeout(t *testing.T) {
 		if late != 0 {
 			t.Error("the handler of a call sent after the stop ran")
 		}
+	})
+}
+
+// A stop concerns its own session, not the others the server has.
+func TestStdioSharedServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaiter()
+		first, _ := startSession(t, w.server, nil, "2025-11-25")
+		second, cs := startSession(t, w.server, nil, "2025-11-25")
+		answer := call(t.Context(), w, cs)
+
+		begin := time.Now()
+		first.stop()
+		if err := first.wait(t); err != nil || time.Since(begin) != 0 {
+			t.Errorf("the idle session returned %v after %v, want nil at once", err, time.Since(begin))
+		}
+		w.release()
+		if got := receive(t, answer); got != "done" {
+			t.Errorf("the call of the other session returned %q, want its answer", got)
+		}
+		if got := receive(t, call(t.Context(), w, cs)); got != "done" {
+			t.Errorf("a later call of the other session returned %q, want its answer", got)
+		}
+		second.stop()
 	})
 }
 
@@ -211,7 +235,7 @@ func TestStdioFails(t *testing.T) {
 	broken := errors.New("broken")
 	for name, transport := range map[string]brokenTransport{"connect": {dial: broken}, "read": {read: broken}} {
 		t.Run(name, func(t *testing.T) {
-			if err := session(t.Context(), newWaiter().Server, transport, nil); !errors.Is(err, broken) {
+			if err := session(t.Context(), newWaiter().server, transport, nil); !errors.Is(err, broken) {
 				t.Errorf("session returned %v, want the error of the transport", err)
 			}
 		})
@@ -226,7 +250,7 @@ func TestStdio(t *testing.T) {
 	defer func() { os.Stdin, os.Stdout = stdin, stdout }()
 	os.Stdin, os.Stdout = in, out
 
-	r := start(t, func(ctx context.Context) error { return Stdio(ctx, newWaiter().Server, nil) })
+	r := start(t, func(ctx context.Context) error { return Stdio(ctx, newWaiter().server, nil) })
 	if _, err := client.WriteString(initialize + "\n"); err != nil {
 		t.Fatal(err)
 	}

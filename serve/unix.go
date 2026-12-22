@@ -45,6 +45,7 @@ func Unix(ctx context.Context, path string, opts *HTTPOptions) error {
 			_ = os.Remove(path)
 		}
 	}()
+	o.AllowNoToken = true // the mode of the file decides who can connect
 	return o.run(ctx, ln)
 }
 

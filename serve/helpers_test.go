@@ -48,8 +48,7 @@ func newLog() (*slog.Logger, *logBuffer) {
 // waiter is a server whose tool "wait" reports its start and answers after
 // release. It ignores its context, as a tool that does not know of a stop does.
 type waiter struct {
-	*mcp.Server
-
+	server  *mcp.Server
 	started chan struct{}
 	release func()
 }
@@ -62,7 +61,7 @@ func newWaiter() *waiter {
 		<-released
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done"}}}, nil
 	})
-	return &waiter{Server: s, started: started, release: sync.OnceFunc(func() { close(released) })}
+	return &waiter{server: s, started: started, release: sync.OnceFunc(func() { close(released) })}
 }
 
 func addTool(s *mcp.Server, name string, h mcp.ToolHandler) {
