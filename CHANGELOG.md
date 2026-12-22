@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `fence`: `Fence.FitCount` fits any value a server can cut by a count to a byte budget: it returns the fenced text of `build(k)` for the largest `k` that fits, and that `k`. It takes a minimum count and returns `ErrOverBudget` when that does not fit. The examples cover a minimum, several lists under one budget, and a string cut by runes without a marker. `Fit` and `FitString` use the same search and are unchanged.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

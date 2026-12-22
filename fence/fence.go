@@ -10,8 +10,9 @@
 // the closing tag appears only at its end. A body longer than the fence's limit
 // (DefaultMaxBytes unless changed) is replaced by a truncation marker, see
 // [Fence.WithMaxBytes]. That is the last resort: [Fit] and [FitString] cut a
-// list or a long string to a byte budget measured on the whole fenced text, so
-// the result is never a marker.
+// list or a long string to a byte budget measured on the whole fenced text, and
+// [Fence.FitCount] any value a server can cut by a count, so the result is never
+// a marker.
 //
 // A fenced tool returns no structuredContent and declares no output schema:
 // use [Fence.Result] and [Fence.ErrorResult] in a handler whose output type is
@@ -202,10 +203,10 @@ func (f *Fence) JSON(v any) (string, error) {
 // marshalBody returns v marshaled and escaped, before the fence's limit is
 // applied, or a [*MarshalError]. It is the one step every output goes through:
 // [Fence.JSON], [Fence.Text], the detail of a [RefuseWith] error and the probes
-// of [Fit] and [FitString]. A transform planned for the body (see
-// docs/design/fence.md) belongs here, so that it applies to every output and
-// the fitting functions count its result; it will make this a method of the
-// Fence that owns the transform.
+// of [Fence.FitCount], which [Fit] and [FitString] use. A transform planned for
+// the body (see docs/design/fence.md) belongs here, so that it applies to every
+// output and the fitting functions count its result; it will make this a method
+// of the Fence that owns the transform.
 func marshalBody(v any) ([]byte, error) {
 	data, ok := errorText(v)
 	if !ok {
@@ -317,9 +318,13 @@ func (f *Fence) Instructions() string {
 // where M is the length of the full body and prefix is the longest prefix of
 // the full body, cut between runes and between escape sequences, for which the
 // marker still fits in n bytes. The closing tag stays last. The marker is the
-// last resort: [Fit] and [FitString] never return one, and the limit only
-// bounds what they fit. It panics on a nil or zero-value Fence, a negative n,
-// and 0 < n < 1024.
+// last resort: [Fence.FitCount], [Fit] and [FitString] never return one, and the
+// limit only bounds what they fit. Without a limit the text of [Fence.JSON] is
+// always the whole value, so a server that fits a value in a loop of its own can
+// compare the length of that text with its budget.
+//
+// WithMaxBytes panics on a nil or zero-value Fence, a negative n, and
+// 0 < n < 1024.
 func (f *Fence) WithMaxBytes(n int) *Fence {
 	f.mustInit()
 	if n < 0 || (n > 0 && n < minMaxBytes) {

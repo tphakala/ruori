@@ -428,3 +428,96 @@ func TestOverBudgetCarriesNumbers(t *testing.T) {
 		})
 	}
 }
+
+// TestFitCount runs every least, and every pattern of counts that fit, for up
+// to six items, so it also covers sizes that shrink as the count grows.
+func TestFitCount(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	budget := overhead() + 10
+	for n := range 7 {
+		for pattern := range 1 << (n + 1) {
+			fitsAt := func(k int) bool { return pattern>>k&1 == 1 }
+			for least := -1; least <= n+1; least++ {
+				t.Run(fmt.Sprintf("least %d of %d, pattern %b", least, n, pattern), func(t *testing.T) {
+					checkFitCount(t, f, budget, least, n, fitsAt)
+				})
+			}
+		}
+	}
+}
+
+// checkFitCount asserts the contract of a FitCount call whose build(k) fits
+// budget exactly when fitsAt(k) holds.
+func checkFitCount(tb testing.TB, f *fence.Fence, budget, least, n int, fitsAt func(k int) bool) {
+	tb.Helper()
+	lowest := min(max(least, 0), n)
+	calls := 0
+	text, k, err := f.FitCount(budget, least, n, func(k int) any {
+		calls++
+		if k < lowest || k > n {
+			tb.Fatalf("build called with %d, want %d to %d", k, lowest, n)
+		}
+		if fitsAt(k) {
+			return k
+		}
+		return strings.Repeat("a", budget)
+	})
+	if maxCalls := 1 + bits.Len(uint(n)); calls > maxCalls {
+		tb.Fatalf("build called %d times, at most %d allowed", calls, maxCalls)
+	}
+	if err != nil {
+		if !errors.Is(err, fence.ErrOverBudget) || text != "" || k != 0 || fitsAt(lowest) {
+			tb.Fatalf("FitCount = %q, %d, %v", text, k, err)
+		}
+		k = -1
+	} else if k < lowest || !fitsAt(k) || text != mustJSON(f, k) {
+		tb.Fatalf("FitCount = %q, %d; want the text of a count that fits", text, k)
+	}
+	if want, exact := largestFit(lowest, n, fitsAt); exact && k != want {
+		tb.Fatalf("k = %d, %v; want %d (-1 is none)", k, err, want)
+	}
+}
+
+// largestFit returns the largest count from lowest to n that fits, or -1. exact
+// is false when FitCount does not promise to find it: n does not fit, and a
+// count fits after a smaller one that does not.
+func largestFit(lowest, n int, fitsAt func(k int) bool) (want int, exact bool) {
+	if fitsAt(n) {
+		return n, true
+	}
+	want, exact = -1, true
+	for k := lowest; k < n; k++ {
+		if fitsAt(k) {
+			exact = k == lowest || (exact && want == k-1)
+			want = k
+		}
+	}
+	return want, exact
+}
+
+func TestFitCountPanicsOnNegativeCount(t *testing.T) {
+	defer func() {
+		if got, _ := recover().(string); !strings.Contains(got, "FitCount n -1") {
+			t.Fatalf("panic = %q, want one that names FitCount and n", got)
+		}
+	}()
+	_, _, _ = fence.MustNew("svc", "").FitCount(1<<20, 0, -1, func(int) any { return nil })
+}
+
+// checkFitRunes asserts that FitCount over the runes of s keeps the longest
+// prefix of whole runes that fits, with no marker added.
+func checkFitRunes(tb testing.TB, f *fence.Fence, limit, budget int, s string) {
+	tb.Helper()
+	runes := []rune(s)
+	text, k, err := f.FitCount(budget, 0, len(runes), func(k int) any { return string(runes[:k]) })
+	if err != nil {
+		tb.Fatalf("FitCount over the runes of %q, budget %d: %v", s, budget, err)
+	}
+	if len(text) > budget {
+		tb.Fatalf("text is %d bytes, budget %d", len(text), budget)
+	}
+	decodeBody(tb, checkFenceLimit(tb, text, limit), string(runes[:k]))
+	if k < len(runes) && fits(string(runes[:k+1]), budget, limit) {
+		tb.Fatalf("%d runes of %q fit, but only %d were kept", k+1, s, k)
+	}
+}

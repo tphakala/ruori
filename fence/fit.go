@@ -11,12 +11,13 @@ import (
 // ellipsis U+2026.
 const CutMarker = "\u2026"
 
-// ErrOverBudget is returned by [Fit] and [FitString] when not even the smallest
-// candidate fits the budget, or the body limit of the fence. Its text holds
-// only numbers, never the data. It is an ordinary error: unlike
-// [*MarshalError] and [*RefusalError], [Fence.Middleware] fences its text if a
-// handler returns it, so answer it with [Refuse] and a message the handler
-// wrote, or with [Fence.Result], which bounds the value instead.
+// ErrOverBudget is returned by [Fence.FitCount], [Fit] and [FitString] when no
+// candidate they tried, the smallest one allowed included, fits the budget and
+// the body limit of the fence. Its text holds only numbers, never the data. It
+// is an ordinary error: unlike [*MarshalError] and [*RefusalError],
+// [Fence.Middleware] fences its text if a handler returns it, so answer it with
+// [Refuse] and a message the handler wrote, or with [Fence.Result], which bounds
+// the value instead.
 var ErrOverBudget = errors.New("fence: result is over the budget")
 
 // Fit returns the fenced text of the longest prefix of items that fits budget
@@ -36,14 +37,15 @@ var ErrOverBudget = errors.New("fence: result is over the budget")
 // marshal. build is called several times and must return an equal value for an
 // equal prefix. It receives a prefix with no spare capacity, so appending to it
 // does not touch items. The prefix is the longest that fits when the fenced size
-// of the candidates does not shrink as the prefix grows; otherwise the text
-// still fits, but may be shorter than the best.
+// of the candidates does not shrink as the prefix grows, except that the whole
+// list may be smaller than a cut one; see [Fence.FitCount] for what happens
+// otherwise, and for a minimum or several lists.
 //
-// It returns [ErrOverBudget] when not even the empty prefix fits, and the
-// [*MarshalError] when a value built from a prefix cannot be marshaled, with no
-// text. Fit panics on a nil or zero-value Fence.
+// It returns [ErrOverBudget] when no prefix it tried, the empty one included,
+// fits, and the [*MarshalError] when a value built from a prefix cannot be
+// marshaled, with no text. Fit panics on a nil or zero-value Fence.
 func Fit[T any](f *Fence, budget int, items []T, build func(prefix []T) any) (text string, omitted int, err error) {
-	k, text, err := f.fitPrefix(budget, len(items), func(k int) any { return build(items[:k:k]) })
+	text, k, err := f.FitCount(budget, 0, len(items), func(k int) any { return build(items[:k:k]) })
 	if err != nil {
 		return "", 0, err
 	}
@@ -60,7 +62,9 @@ func Fit[T any](f *Fence, budget int, items []T, build func(prefix []T) any) (te
 // The budget, the body limit, the text and the [ErrOverBudget] and
 // [*MarshalError] results are those of [Fit], and the text is already fenced.
 // build is called at most 1 + bits.Len(len(s)) times and must return an equal
-// value for an equal candidate.
+// value for an equal candidate. The prefix is the longest that fits under the
+// condition given for [Fit]. To cut without a marker, or to count runes, use
+// [Fence.FitCount].
 //
 // The cut falls on the boundary of a UTF-8 sequence that json.Marshal reads as
 // one unit (a valid rune, or one invalid byte), so it never leaves half a rune
@@ -75,7 +79,7 @@ func FitString(f *Fence, budget int, s string, build func(cut string, cutBytes i
 		b := unitFloor(s, k)
 		return build(s[:b]+CutMarker, len(s)-b)
 	}
-	k, text, err := f.fitPrefix(budget, len(s), candidate)
+	text, k, err := f.FitCount(budget, 0, len(s), candidate)
 	if err != nil {
 		return "", 0, err
 	}
@@ -83,6 +87,64 @@ func FitString(f *Fence, budget int, s string, build func(cut string, cutBytes i
 		return text, 0, nil
 	}
 	return text, len(s) - unitFloor(s, k), nil
+}
+
+// FitCount returns the fenced text of build(k) for the largest count k, from
+// least to n, that fits budget bytes, and that k. It is the search under [Fit]
+// and [FitString], for a value that is not one list or one string cut at its
+// end: build decides what a count of k keeps.
+//
+// The budget, the body limit and the text are those of [Fit]: the text equals
+// f.JSON(build(k)), is never a truncation marker and is already fenced. least is
+// the smallest count the caller accepts. A negative least counts as 0 and a
+// least over n as n, so a minimum of 1 accepts an empty list.
+//
+// FitCount calls build with n first and then binary-searches the smaller counts,
+// at most 1 + bits.Len(n) calls in all, never with a count below the minimum or
+// over n. build must return an equal value for an equal k. The k is the largest
+// that fits when the fenced size of build(k) does not shrink as k grows;
+// build(n) alone may be smaller than the ones before it, so a field can be
+// present only when something was cut. A value of several lists needs the count
+// of omitted items of each list at every k: a field that goes away once one list
+// is whole makes the size shrink there. When the size does shrink, a text
+// FitCount returns still fits, but a larger k may fit too, and it can return
+// [ErrOverBudget] although a k it did not try fits.
+//
+// It returns [ErrOverBudget], with no text and a k of 0, when no count it tried
+// fits. The minimum is always one of those, so the caller can make its items
+// smaller and try again. A value that cannot be marshaled gives the
+// [*MarshalError]. FitCount panics on a nil or zero-value Fence and on a
+// negative n.
+func (f *Fence) FitCount(budget, least, n int, build func(k int) any) (text string, k int, err error) {
+	f.mustInit()
+	if n < 0 {
+		panic(fmt.Sprintf("fence: FitCount n %d: want 0 or more", n))
+	}
+	s := fitSearch{f: f, budget: budget, build: build, smallest: math.MaxInt}
+	body, ok, err := s.probe(n)
+	if err != nil {
+		return "", 0, err
+	}
+	if ok {
+		return f.frame(body), n, nil
+	}
+	best, bestBody, lo, hi := -1, []byte(nil), max(least, 0), n
+	for lo < hi {
+		mid := lo + (hi-lo)>>1
+		body, ok, err := s.probe(mid)
+		switch {
+		case err != nil:
+			return "", 0, err
+		case ok:
+			best, bestBody, lo = mid, body, mid+1
+		default:
+			hi = mid
+		}
+	}
+	if best < 0 {
+		return "", 0, s.overBudget()
+	}
+	return f.frame(bestBody), best, nil
 }
 
 // unitFloor returns the largest offset at most i in s that does not fall inside
@@ -103,7 +165,7 @@ func unitFloor(s string, i int) int {
 	return i
 }
 
-// fitSearch holds what [Fence.fitPrefix] knows about the probes it has made, for
+// fitSearch holds what [Fence.FitCount] knows about the probes it has made, for
 // the error when none fits.
 type fitSearch struct {
 	f      *Fence
@@ -143,37 +205,4 @@ func (s *fitSearch) overBudget() error {
 		return fmt.Errorf("%w: body %d bytes, limit %d", ErrOverBudget, s.overLimit, s.f.maxBytes)
 	}
 	return fmt.Errorf("%w: %d bytes, budget %d", ErrOverBudget, s.smallest, s.budget)
-}
-
-// fitPrefix returns the largest k in [0, n] for which build(k) fits budget, and
-// its fenced text. It probes n first, then binary-searches [0, n). build must
-// return a value whose size does not shrink as k grows for the result to be the
-// largest; the text fits whatever build does.
-func (f *Fence) fitPrefix(budget, n int, build func(k int) any) (k int, text string, err error) {
-	f.mustInit()
-	s := fitSearch{f: f, budget: budget, build: build, smallest: math.MaxInt}
-	body, ok, err := s.probe(n)
-	if err != nil {
-		return 0, "", err
-	}
-	if ok {
-		return n, f.frame(body), nil
-	}
-	best, bestBody, lo, hi := -1, []byte(nil), 0, n
-	for lo < hi {
-		mid := lo + (hi-lo)>>1
-		body, ok, err := s.probe(mid)
-		switch {
-		case err != nil:
-			return 0, "", err
-		case ok:
-			best, bestBody, lo = mid, body, mid+1
-		default:
-			hi = mid
-		}
-	}
-	if best < 0 {
-		return 0, "", s.overBudget()
-	}
-	return best, f.frame(bestBody), nil
 }
