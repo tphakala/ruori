@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -78,7 +79,7 @@ func Stdio(ctx context.Context, server *mcp.Server, opts *StdioOptions) error {
 		case <-ended:
 			return sessionError(failed)
 		case <-limit.C:
-			logger.WarnContext(ctx, "the session broke with calls still running", "drain_timeout", timeout)
+			logger.WarnContext(ctx, "the session broke with handlers still running", "drain_timeout", timeout)
 			return sessionError(cause)
 		}
 	case <-ctx.Done():
@@ -162,6 +163,11 @@ func countCalls(calls *inflight, broken chan<- error) mcp.Middleware {
 				return next(ctx, method, req)
 			}
 			if !calls.begin() {
+				// A running call can wait for a notification, such as the progress of
+				// what it asked the client.
+				if strings.HasPrefix(method, "notifications/") {
+					return next(ctx, method, req)
+				}
 				return nil, errors.New("the server is shutting down")
 			}
 			context.AfterFunc(ctx, func() {

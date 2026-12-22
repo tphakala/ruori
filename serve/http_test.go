@@ -100,6 +100,7 @@ func TestHTTPDuringDrain(t *testing.T) {
 		{"answer", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":9,"result":{}}`, http.StatusAccepted},
 		{"notification", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1}}`, http.StatusAccepted},
 		{"ping", http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":9,"method":"ping"}`, http.StatusOK},
+		{"event stream", http.MethodGet, "/mcp", "", http.StatusOK},
 		{"readiness", http.MethodGet, "/ready", "", http.StatusServiceUnavailable},
 		{"health", http.MethodGet, "/health", "", http.StatusOK},
 	}
@@ -108,26 +109,30 @@ func TestHTTPDuringDrain(t *testing.T) {
 		defer w.release()
 		r, _, transport := startPipe(t, &HTTPOptions{Server: always(w.server), MaxBodyBytes: limit})
 		cs, _ := connect(t, "http://server/mcp", transport)
-		answer := call(t.Context(), w, cs)
-		r.stop()
-		synctest.Wait()
-		for _, tt := range tests {
-			req, err := http.NewRequestWithContext(t.Context(), tt.method, "http://server"+tt.path, strings.NewReader(tt.body))
+		send := func(method, path, session, body string) (status int, opened string) {
+			req, err := http.NewRequestWithContext(t.Context(), method, "http://server"+path, strings.NewReader(body))
 			if err != nil {
 				t.Fatal(err)
 			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
-			req.Header.Set("Mcp-Session-Id", cs.ID())
+			req.Header.Set("Mcp-Session-Id", session)
 			resp, err := transport.RoundTrip(req)
 			if err != nil {
-				t.Errorf("%s: %v", tt.name, err)
-				continue
-			}
-			if resp.StatusCode != tt.want {
-				t.Errorf("%s: status %d, want %d", tt.name, resp.StatusCode, tt.want)
+				t.Fatalf("%s %s: %v", method, path, err)
 			}
 			_ = resp.Body.Close()
+			return resp.StatusCode, resp.Header.Get("Mcp-Session-Id")
+		}
+		// The SDK allows one event stream in a session, and that of cs is open.
+		_, other := send(http.MethodPost, "/mcp", "", initialize)
+		answer := call(t.Context(), w, cs)
+		r.stop()
+		synctest.Wait()
+		for _, tt := range tests {
+			if got, _ := send(tt.method, tt.path, other, tt.body); got != tt.want {
+				t.Errorf("%s: status %d, want %d", tt.name, got, tt.want)
+			}
 		}
 		if len(w.started) != 0 {
 			t.Error("a tool started during the drain")
@@ -671,6 +676,30 @@ func TestCrossOrigin(t *testing.T) {
 				t.Errorf("status %d with this log:\n%s", tt.want, log)
 			}
 		})
+	}
+}
+
+// After DNS rebinding a web page has the origin of the server, so only the Host
+// header gives it away. The SDK checks that one.
+func TestForeignHost(t *testing.T) {
+	_, addr := startHTTP(t, &HTTPOptions{Server: always(newWaiter().server)})
+	for host, want := range map[string]int{addr: http.StatusOK, "evil.example": http.StatusForbidden} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/mcp", strings.NewReader(initialize))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("a request with Host %s got %d, want %d", host, resp.StatusCode, want)
+		}
 	}
 }
 

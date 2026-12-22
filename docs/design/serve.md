@@ -24,6 +24,7 @@ A runner blocks until its context is cancelled. That is a requested stop, so it 
 - A receiving middleware counts the calls. The handler's return is too early to end the count, because the answer is marshaled and written after it. The SDK cancels the context of a request once its answer is written (`internal/jsonrpc2/conn.go:750` and `:770`), so the count ends there.
 - The middleware belongs to the server, so it counts and refuses only the calls of its own session. The server can have other sessions, and `Stdio` can serve it again.
 - `subscriptions/listen` is not counted, because it answers only when the session closes. A `ping` is not refused, because a client with keepalive closes a session that does not answer one.
+- A notification of the client is not refused either, because a running tool can wait for one.
 - The session keeps reading during the drain, so a tool that asks the client a question gets the answer.
 - When the client closes stdin, the SDK cancels the running calls and drops their answers (`internal/jsonrpc2/conn.go:587`). `Stdio` returns nil when they have returned, or after `DrainTimeout` with a warning.
 

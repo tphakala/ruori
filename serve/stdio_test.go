@@ -265,6 +265,7 @@ func TestStdioStuckTool(t *testing.T) {
 		{"stdin closed", "", false, func(*runner, *waiter) {}, timeout, true, 1},
 		{"call cancelled, then stdin closed", cancelled, false, func(*runner, *waiter) {}, timeout, true, 1},
 		{"no message", "nonsense", true, func(*runner, *waiter) {}, timeout, false, 1},
+		{"no message, then the tool returns", "nonsense", true, func(_ *runner, w *waiter) { w.release() }, time.Second, false, 0},
 		{"stdin closed, then a stop", "", false, func(r *runner, _ *waiter) { r.stop() }, timeout, true, 1},
 		{"stdin closed, then the tool returns", "", false, func(_ *runner, w *waiter) { w.release() }, time.Second, true, 0},
 	}
@@ -316,6 +317,45 @@ func TestStdioPing(t *testing.T) {
 			t.Errorf("the call that ran at the stop returned %q, want its answer", got)
 		}
 	})
+}
+
+// A tool can wait for the progress its client reports.
+func TestStdioNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		heard := make(chan struct{})
+		s := mcp.NewServer(&mcp.Implementation{Name: "server", Version: "v0"}, &mcp.ServerOptions{
+			ProgressNotificationHandler: func(context.Context, *mcp.ProgressNotificationServerRequest) { close(heard) },
+		})
+		addTool(s, "listen", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			text := "heard"
+			select {
+			case <-heard:
+			case <-time.After(time.Second):
+				text = "nothing heard"
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+		})
+		r, cs := startSession(t, s, nil, "2025-11-25")
+		answer := callTool(t.Context(), cs, "listen")
+		synctest.Wait()
+		r.stop()
+		synctest.Wait()
+		if err := cs.NotifyProgress(t.Context(), &mcp.ProgressNotificationParams{ProgressToken: 1, Progress: 1}); err != nil {
+			t.Error(err)
+		}
+		if got := receive(t, answer); got != "heard" {
+			t.Errorf("the call that ran at the stop returned %q, want it to hear of the progress", got)
+		}
+	})
+}
+
+// The transport Stdio reads from keeps the line limit of the one it was given.
+func TestStdioLineLimit(t *testing.T) {
+	in := io.NopCloser(strings.NewReader(initialize + "\n"))
+	transport := &mcp.IOTransport{Reader: in, Writer: keepOpen{io.Discard}, MaxLineLength: 10}
+	if err := Stdio(t.Context(), newWaiter().server, on(transport, nil)); err == nil {
+		t.Error("a line over the limit is not an error")
+	}
 }
 
 // brokenTransport fails to connect with dial, or else connects and fails to read
@@ -374,6 +414,9 @@ func TestStdio(t *testing.T) {
 	}
 	if err := r.wait(t); err != nil {
 		t.Errorf("the runner returned %v after the client closed stdin, want nil", err)
+	}
+	if _, err := os.Stdout.WriteString("bye\n"); err != nil {
+		t.Errorf("the runner closed stdout: %v", err)
 	}
 }
 
