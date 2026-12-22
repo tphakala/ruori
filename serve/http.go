@@ -43,9 +43,9 @@ type HTTPOptions struct {
 	AllowNoToken bool
 
 	// Ready reports whether the server can do its work, for /ready. nil means
-	// always. It must return when its context ends, which is after 5 seconds.
-	// One check runs at a time and its result is used for 1 second. The error is
-	// logged and never sent to the client.
+	// always. Its context ends after 5 seconds, and /ready is then unavailable
+	// until it returns. One check runs at a time and its result is used for 1
+	// second. The error is logged and never sent to the client.
 	Ready func(context.Context) error
 
 	// SessionTimeout ends a session that has received no POST for this long, even

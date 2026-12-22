@@ -70,7 +70,7 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 `/ready` runs the server's own check. Anyone who reaches the port can call it, and a check usually asks the upstream, so:
 
 - one check runs at a time, and its result is used for 1 second;
-- a check has 5 seconds, and it goes on when the client that started it leaves, because its result is for the others too;
+- a check has 5 seconds, and it goes on when the client that started it leaves, because its result is for the others too. After that `/ready` answers 503 until the check returns;
 - the error is logged and never sent, and a panic counts as an error.
 
 ## Unix socket
@@ -96,6 +96,6 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 
 - A client that sends `subscriptions/listen` in a session of an older protocol keeps a POST open, so the drain runs to its limit.
 - A stop does not close the HTTP sessions, for which the SDK has no method. When the drain has run out, handlers can still be running as well. The process is expected to exit.
-- A readiness check that ignores its context blocks `/ready`.
+- A readiness check that never returns leaves `/ready` at 503 until the process restarts.
 - A proxy on the same machine has to send a loopback `Host`, or the SDK answers 403.
 - A listening process whose queue of connections is full refuses a dial on macOS, so its socket looks abandoned. Two processes that start in the same instant can both take the path. A process that dies while it starts can leave a directory with a name that begins with `.s`.

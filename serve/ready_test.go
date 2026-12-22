@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,10 +46,9 @@ func TestReady(t *testing.T) {
 
 func TestReadyReuse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		checks := 0
+		var checks atomic.Int32
 		h := newHandler(t, &HTTPOptions{Server: always(nil), Ready: func(ctx context.Context) error {
-			checks++
-			if checks > 1 {
+			if checks.Add(1) > 1 {
 				return nil
 			}
 			<-ctx.Done()
@@ -69,13 +69,80 @@ func TestReadyReuse(t *testing.T) {
 		if got := time.Since(begin); got != readyTimeout {
 			t.Errorf("the check of a client that has gone ran %v, want %v", got, readyTimeout)
 		}
+		synctest.Wait()
 		time.Sleep(readyReuse - time.Millisecond)
-		if code := ready(t.Context()); code != http.StatusServiceUnavailable || checks != 1 {
-			t.Errorf("inside the reuse time: status %d after %d checks, want the first result", code, checks)
+		if code := ready(t.Context()); code != http.StatusServiceUnavailable || checks.Load() != 1 {
+			t.Errorf("inside the reuse time: status %d after %d checks, want the first result", code, checks.Load())
 		}
 		time.Sleep(time.Millisecond)
-		if code := ready(t.Context()); code != http.StatusOK || checks != 2 {
-			t.Errorf("after the reuse time: status %d after %d checks, want a new result", code, checks)
+		if code := ready(t.Context()); code != http.StatusOK || checks.Load() != 2 {
+			t.Errorf("after the reuse time: status %d after %d checks, want a new result", code, checks.Load())
+		}
+	})
+}
+
+// A client such as `printf ... | nc -N` closes its side for writing and then reads
+// the answer. net/http ends the context of its request before the check is done.
+func TestReadyHalfClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, ln, _ := startPipe(t, &HTTPOptions{Server: always(nil), Ready: func(context.Context) error {
+			time.Sleep(time.Second)
+			return nil
+		}})
+		_, server := net.Pipe()
+		half := &halfClosed{Conn: server, request: strings.NewReader("GET /ready HTTP/1.1\r\nHost: server\r\nConnection: close\r\n\r\n")}
+		ln.conns <- half
+		synctest.Sleep(2 * time.Second)
+		if got := half.answer.String(); !strings.HasPrefix(got, "HTTP/1.1 200 ") {
+			t.Errorf("the answer is %q, want 200", got)
+		}
+	})
+}
+
+// halfClosed is the server's side of a connection whose client has sent a request
+// and closed its side for writing.
+type halfClosed struct {
+	net.Conn
+
+	request *strings.Reader
+	answer  logBuffer
+}
+
+func (c *halfClosed) Read(p []byte) (int, error) { return c.request.Read(p) }
+
+func (c *halfClosed) Write(p []byte) (int, error) { return c.answer.Write(p) }
+
+func (*halfClosed) SetReadDeadline(time.Time) error { return nil }
+
+func (*halfClosed) SetWriteDeadline(time.Time) error { return nil }
+
+func (*halfClosed) SetDeadline(time.Time) error { return nil }
+
+// The check ignores its context, so only the handler can end the wait.
+func TestReadyHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var checks atomic.Int32
+		release := make(chan struct{})
+		logger, log := newLog()
+		h := newHandler(t, &HTTPOptions{Server: always(nil), Logger: logger, Ready: func(context.Context) error {
+			checks.Add(1)
+			<-release
+			return nil
+		}})
+		for i, want := range []time.Duration{readyTimeout, 0} {
+			begin := time.Now()
+			rec := request(t, h, http.MethodGet, "/ready", nil)
+			if got := time.Since(begin); rec.Code != http.StatusServiceUnavailable || got != want {
+				t.Errorf("request %d got %d after %v, want 503 after %v", i, rec.Code, got, want)
+			}
+		}
+		if checks.Load() != 1 || log.warnings() != 2 {
+			t.Errorf("%d checks ran, want 1; want a warning for each request:\n%s", checks.Load(), log)
+		}
+		close(release)
+		synctest.Sleep(readyReuse)
+		if rec := request(t, h, http.MethodGet, "/ready", nil); rec.Code != http.StatusOK || checks.Load() != 2 {
+			t.Errorf("after the check returned: status %d after %d checks, want a new check", rec.Code, checks.Load())
 		}
 	})
 }
