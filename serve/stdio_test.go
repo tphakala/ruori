@@ -188,22 +188,7 @@ func TestStdioClientLeaves(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		})
-		// Raw messages, because Close of a go-sdk client waits for its own calls.
-		client, server := net.Pipe()
-		r := start(t, func(ctx context.Context) error {
-			return session(ctx, s, &mcp.IOTransport{Reader: server, Writer: server}, nil)
-		})
-		go func() { _, _ = io.Copy(io.Discard, client) }()
-		for _, line := range []string{
-			initialize,
-			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"obedient"}}`,
-		} {
-			if _, err := io.WriteString(client, line+"\n"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		synctest.Wait()
+		r, client := startRaw(t, s, "obedient", nil)
 		r.stop()
 		synctest.Sleep(time.Second)
 		if isClosed(r.ended) {
@@ -213,6 +198,122 @@ func TestStdioClientLeaves(t *testing.T) {
 		_ = client.Close()
 		if err := r.wait(t); err != nil || time.Since(begin) != 0 {
 			t.Errorf("the runner returned %v, %v after the client left; want nil at once", err, time.Since(begin))
+		}
+	})
+}
+
+// startRaw serves s in memory and calls a tool with raw messages, because Close of
+// a go-sdk client waits for its own calls. It returns once the tool runs.
+func startRaw(tb testing.TB, s *mcp.Server, tool string, opts *StdioOptions) (*runner, net.Conn) {
+	tb.Helper()
+	client, server := net.Pipe()
+	r := start(tb, func(ctx context.Context) error {
+		return session(ctx, s, &mcp.IOTransport{Reader: server, Writer: server}, opts)
+	})
+	go func() { _, _ = io.Copy(io.Discard, client) }()
+	for _, line := range []string{
+		initialize,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"` + tool + `"}}`,
+	} {
+		send(tb, client, line)
+	}
+	synctest.Wait()
+	return r, client
+}
+
+func send(tb testing.TB, client io.Writer, line string) {
+	tb.Helper()
+	if _, err := io.WriteString(client, line+"\n"); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+// The SDK does not cancel the handler of a notification when the client leaves.
+func TestStdioStuckNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 3 * time.Second
+		release := make(chan struct{})
+		defer close(release)
+		s := mcp.NewServer(&mcp.Implementation{Name: "server", Version: "v0"}, &mcp.ServerOptions{
+			InitializedHandler: func(context.Context, *mcp.InitializedRequest) { <-release },
+		})
+		r, client := startRaw(t, s, "none", &StdioOptions{DrainTimeout: timeout})
+		begin := time.Now()
+		_ = client.Close()
+		if err := r.wait(t); err != nil || time.Since(begin) != timeout {
+			t.Errorf("the runner returned %v after %v, want nil after %v", err, time.Since(begin), timeout)
+		}
+	})
+}
+
+// cancelled takes back the call that startRaw sends.
+const cancelled = `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`
+
+// The session breaks while a tool runs that ignores its context.
+func TestStdioStuckTool(t *testing.T) {
+	const timeout = 3 * time.Second
+	tests := []struct {
+		name     string
+		line     string // sent first, if any
+		open     bool   // stdin stays open
+		then     func(*runner, *waiter)
+		want     time.Duration
+		ok       bool
+		warnings int
+	}{
+		{"stdin closed", "", false, func(*runner, *waiter) {}, timeout, true, 1},
+		{"call cancelled, then stdin closed", cancelled, false, func(*runner, *waiter) {}, timeout, true, 1},
+		{"no message", "nonsense", true, func(*runner, *waiter) {}, timeout, false, 1},
+		{"stdin closed, then a stop", "", false, func(r *runner, _ *waiter) { r.stop() }, timeout, true, 1},
+		{"stdin closed, then the tool returns", "", false, func(_ *runner, w *waiter) { w.release() }, time.Second, true, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWaiter()
+				defer w.release()
+				logger, log := newLog()
+				r, client := startRaw(t, w.server, "wait", &StdioOptions{DrainTimeout: timeout, Logger: logger})
+				defer func() { _ = client.Close() }()
+				begin := time.Now()
+				if tt.line != "" {
+					send(t, client, tt.line)
+					synctest.Wait()
+				}
+				if !tt.open {
+					_ = client.Close()
+				}
+				time.AfterFunc(time.Second, func() { tt.then(r, w) })
+				if err := r.wait(t); (err == nil) != tt.ok {
+					t.Errorf("the runner returned %v, want ok %t", err, tt.ok)
+				}
+				if got := time.Since(begin); got != tt.want {
+					t.Errorf("the runner returned after %v, want %v", got, tt.want)
+				}
+				if log.warnings() != tt.warnings {
+					t.Errorf("want %d warnings, got:\n%s", tt.warnings, log)
+				}
+			})
+		})
+	}
+}
+
+// A client with keepalive closes a session that does not answer its ping.
+func TestStdioPing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWaiter()
+		defer w.release()
+		r, cs := startSession(t, w.server, nil, "2025-11-25")
+		answer := call(t.Context(), w, cs)
+		r.stop()
+		synctest.Wait()
+		if err := cs.Ping(t.Context(), nil); err != nil {
+			t.Errorf("a ping during the drain returned %v", err)
+		}
+		w.release()
+		if got := receive(t, answer); got != "done" {
+			t.Errorf("the call that ran at the stop returned %q, want its answer", got)
 		}
 	})
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,7 +15,8 @@ import (
 // StdioOptions configures [Stdio]. The zero value and nil use the defaults.
 type StdioOptions struct {
 	// DrainTimeout is how long running calls may take to be answered after ctx
-	// is cancelled. 0 means 8 seconds, just under Docker's kill delay.
+	// is cancelled, or to return after the client has left. 0 means 8 seconds, just
+	// under Docker's kill delay. Closing the session can take 1 more second.
 	DrainTimeout time.Duration
 
 	// Logger gets a warning when the drain runs out. nil means [slog.Default],
@@ -24,7 +27,8 @@ type StdioOptions struct {
 
 // Stdio serves one session on stdin and stdout until ctx is cancelled or the
 // client closes stdin. Both return nil. When the client closes stdin the SDK
-// cancels the running calls and drops their answers.
+// cancels the running calls and drops their answers. Stdio waits until they have
+// returned, at most for the drain timeout.
 func Stdio(ctx context.Context, server *mcp.Server, opts *StdioOptions) error {
 	return session(ctx, server, &mcp.StdioTransport{}, opts)
 }
@@ -42,10 +46,11 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 	}
 
 	var calls inflight
-	server.AddReceivingMiddleware(countCalls(&calls))
+	broken := make(chan error, 1)
+	server.AddReceivingMiddleware(countCalls(&calls, broken))
 	// Not Server.Run: it closes the session as soon as ctx ends, and a closing
 	// session drops the answers of the running calls.
-	ss, err := server.Connect(context.WithValue(ctx, callsKey{}, &calls), transport, nil)
+	ss, err := server.Connect(context.WithValue(ctx, callsKey{}, &calls), watch(transport, broken), nil)
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
@@ -58,10 +63,19 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 
 	select {
 	case <-ended:
-		if failed != nil {
-			return fmt.Errorf("serve: stdio session: %w", failed)
+		return sessionError(failed)
+	case cause := <-broken:
+		// The session ends when the handlers have returned. A stop does not shorten
+		// the wait, because a tool can be about to finish a write.
+		limit := time.NewTimer(timeout)
+		defer limit.Stop()
+		select {
+		case <-ended:
+			return sessionError(failed)
+		case <-limit.C:
+			logger.WarnContext(ctx, "the session broke with calls still running", "drain_timeout", timeout)
+			return sessionError(cause)
 		}
-		return nil
 	case <-ctx.Done():
 	}
 
@@ -76,6 +90,55 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 	return nil
 }
 
+// sessionError wraps the error that broke a session. A client that closes stdin
+// is not one.
+func sessionError(err error) error {
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	return fmt.Errorf("serve: stdio session: %w", err)
+}
+
+// report sends the first error to broken, which has room for one.
+func report(broken chan<- error, err error) {
+	select {
+	case broken <- err:
+	default:
+	}
+}
+
+// watch makes a transport on byte streams report the first read that fails. The
+// client has left then, and the session ends only when every handler has returned.
+func watch(transport mcp.Transport, broken chan<- error) mcp.Transport {
+	switch t := transport.(type) {
+	case *mcp.StdioTransport:
+		return &mcp.IOTransport{Reader: &watchedReader{os.Stdin, broken}, Writer: keepOpen{os.Stdout}, MaxLineLength: t.MaxLineLength}
+	case *mcp.IOTransport:
+		return &mcp.IOTransport{Reader: &watchedReader{t.Reader, broken}, Writer: t.Writer, MaxLineLength: t.MaxLineLength}
+	default:
+		return transport
+	}
+}
+
+type watchedReader struct {
+	io.ReadCloser
+
+	broken chan<- error
+}
+
+func (r *watchedReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil {
+		report(r.broken, err)
+	}
+	return n, err
+}
+
+// keepOpen does not close stdout, as [mcp.StdioTransport] does not.
+type keepOpen struct{ io.Writer }
+
+func (keepOpen) Close() error { return nil }
+
 // callsKey marks the contexts of one session. A middleware belongs to the server,
 // which can have other sessions, before, after and next to this one.
 type callsKey struct{}
@@ -83,16 +146,27 @@ type callsKey struct{}
 // countCalls counts a call until its answer is on the wire. The SDK cancels the
 // context of a request after it has written the response, not when the handler
 // returns (go-sdk v1.9.1 internal/jsonrpc2/conn.go:750 and :770).
-func countCalls(calls *inflight) mcp.Middleware {
+//
+// It also reports a session that breaks for another reason than a failed read,
+// such as a line that is no message. The SDK then cancels the contexts of the
+// running calls with the error as their cause (conn.go:588 and :813), while an
+// answered or a cancelled call has a cause that is [context.Canceled].
+func countCalls(calls *inflight, broken chan<- error) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			// subscriptions/listen answers only when the session closes.
-			if ctx.Value(callsKey{}) != calls || method == "subscriptions/listen" {
+			// subscriptions/listen answers only when the session closes, and a client
+			// with keepalive closes a session that does not answer a ping.
+			if ctx.Value(callsKey{}) != calls || method == "subscriptions/listen" || method == "ping" {
 				return next(ctx, method, req)
 			}
 			if !calls.begin() {
 				return nil, errors.New("the server is shutting down")
 			}
+			context.AfterFunc(ctx, func() {
+				if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+					report(broken, cause)
+				}
+			})
 			defer func() { context.AfterFunc(ctx, calls.end) }()
 			return next(ctx, method, req)
 		}
