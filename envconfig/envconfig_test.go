@@ -167,6 +167,17 @@ func TestSecret(t *testing.T) {
 	const limit = 1 << 20
 	file := func(content string) map[string]string { return map[string]string{"X_FILE": writeFile(t, content)} }
 	inline := func(value string) map[string]string { return map[string]string{"X": value} }
+	// The file exists, so only the ".." can be the problem.
+	parent := filepath.Dir(writeFile(t, "s")) + "/x/../secret"
+	// A Kubernetes mount has a "..data" directory, a name like any other.
+	mount := filepath.Join(t.TempDir(), "..data")
+	if err := os.Mkdir(mount, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mounted := filepath.Join(mount, "token")
+	if err := os.WriteFile(mounted, []byte("s"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	const ctl = " holds a control character"
 	type secretCase struct {
 		vars                               map[string]string
@@ -188,6 +199,8 @@ func TestSecret(t *testing.T) {
 		"blank path":       fails(map[string]string{"X_FILE": " "}, "X_FILE: the path is blank"),
 		"both":             fails(map[string]string{"X": " ", "X_FILE": "nowhere"}, "X: set together with X_FILE, want only one of them"),
 		"largest file":     {vars: file(strings.Repeat("s", limit)), plain: strings.Repeat("s", limit), header: strings.Repeat("s", limit)},
+		"parent in path":   fails(map[string]string{"X_FILE": parent}, `X_FILE: the path holds a ".." element`),
+		"dots in a name":   {vars: map[string]string{"X_FILE": mounted}, plain: "s", header: "s"},
 		"too large":        fails(file(strings.Repeat("s", limit+1)), "X_FILE: the file is larger than 1 MiB"),
 	}
 	for name, tt := range tests {

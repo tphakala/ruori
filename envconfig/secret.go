@@ -7,6 +7,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -21,7 +22,8 @@ const (
 // Secret returns a credential from the variable name, or from the file whose
 // path the variable name_FILE holds, or "" when neither is set. Setting both is
 // an error, because picking one would hide a rotated value in the other. So is a
-// secret, or a path, that is set but holds only white space.
+// secret, or a path, that is set but holds only white space, and a path with a
+// ".." element.
 //
 // One trailing LF or CRLF is dropped, which an editor or echo adds, and nothing
 // else: a password can start or end with a space. The file may be a pipe such as
@@ -86,6 +88,11 @@ func (e *Env) secret(name string) (s, from, what string) {
 func readSecretFile(path string) (content, problem string) {
 	if path == "" { // filepath.Clean would make it "."
 		return "", "the path is blank"
+	}
+	// Clean resolves "link/.." as text. When link is a symlink, the result can name
+	// another file than the operating system would open.
+	if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return "", `the path holds a ".." element`
 	}
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
