@@ -13,11 +13,13 @@ const CutMarker = "\u2026"
 
 // ErrOverBudget is returned by [Fence.FitCount], [Fit] and [FitString] when no
 // candidate they tried, the smallest one allowed included, fits the budget and
-// the body limit of the fence. Its text holds only numbers, never the data. It
-// is an ordinary error: unlike [*MarshalError] and [*RefusalError],
-// [Fence.Middleware] fences its text if a handler returns it, so answer it with
-// [Refuse] and a message the handler wrote, or with [Fence.Result], which bounds
-// the value instead.
+// the body limit of the fence. Its text holds only numbers, never the data.
+// Answer it with [Refuse] and a message the handler wrote. When the minimum
+// given to [Fence.FitCount] keeps items, a caller can first make them smaller
+// and try again; the smallest candidate of [Fit] and [FitString] keeps nothing,
+// so smaller items do not make it fit. It is an ordinary error: unlike
+// [*MarshalError] and [*RefusalError], [Fence.Middleware] fences its text if a
+// handler returns it.
 var ErrOverBudget = errors.New("fence: result is over the budget")
 
 // Fit returns the fenced text of the longest prefix of items that fits budget
@@ -111,9 +113,9 @@ func FitString(f *Fence, budget int, s string, build func(cut string, cutBytes i
 // [ErrOverBudget] although a k it did not try fits.
 //
 // It returns [ErrOverBudget], with no text and a k of 0, when no count it tried
-// fits. The minimum is always one of those, so the caller can make its items
-// smaller and try again. A value that cannot be marshaled gives the
-// [*MarshalError]. FitCount panics on a nil or zero-value Fence and on a
+// fits. The minimum is always one of those, so when it keeps items the caller
+// can make them smaller and try again. A value that cannot be marshaled gives
+// the [*MarshalError]. FitCount panics on a nil or zero-value Fence and on a
 // negative n.
 func (f *Fence) FitCount(budget, least, n int, build func(k int) any) (text string, k int, err error) {
 	f.mustInit()

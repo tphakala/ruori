@@ -321,7 +321,9 @@ func (f *Fence) Instructions() string {
 // last resort: [Fence.FitCount], [Fit] and [FitString] never return one, and the
 // limit only bounds what they fit. Without a limit the text of [Fence.JSON] is
 // always the whole value, so a server that fits a value in a loop of its own can
-// compare the length of that text with its budget.
+// compare the length of that text with its budget. Keep such a budget within the
+// limit of the fence whose [Fence.Middleware] the server runs: in an error
+// result the middleware fences a text with a longer body again and cuts it.
 //
 // WithMaxBytes panics on a nil or zero-value Fence, a negative n, and
 // 0 < n < 1024.
