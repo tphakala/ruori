@@ -31,9 +31,7 @@ func ExampleLoad() {
 		host = e.String(e.First("INVENTORY_HOST", "INVENTORY_HOSTNAME"), "localhost")
 		timeout = e.Duration("INVENTORY_TIMEOUT", 30*time.Second, time.Second)
 		level = e.Parse("INVENTORY_ACCESS", 0, "read, write or full", policy.ParseAccess)
-		if e.IsSet("INVENTORY_READ_ONLY") {
-			readOnly = new(e.Bool("INVENTORY_READ_ONLY", true))
-		}
+		readOnly = e.OptionalBool("INVENTORY_READ_ONLY") // for policy.ResolveAccess
 		nets = e.ParseList("INVENTORY_ALLOWED_NETS", "a CIDR prefix", netip.ParsePrefix)
 		e.Require("INVENTORY_TOKEN", "INVENTORY_TOKEN_FILE")
 		token = e.Token("INVENTORY_TOKEN")

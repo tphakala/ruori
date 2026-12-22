@@ -64,13 +64,8 @@ func (e *Env) secret(name string) (s, from, what string) {
 		return "", from, what
 	case path != "":
 		from, what = name+fileSuffix, "file"
-		path = strings.TrimSpace(path)
-		if path == "" {
-			e.Reject(from, "the path is blank")
-			return "", from, what
-		}
 		var problem string
-		if inline, problem = readSecretFile(path); problem != "" {
+		if inline, problem = readSecretFile(strings.TrimSpace(path)); problem != "" {
 			e.Reject(from, problem)
 			return "", from, what
 		}
@@ -89,6 +84,9 @@ func (e *Env) secret(name string) (s, from, what string) {
 // problem never holds the path, which can be a secret pasted into the wrong
 // variable.
 func readSecretFile(path string) (content, problem string) {
+	if path == "" { // filepath.Clean would make it "."
+		return "", "the path is blank"
+	}
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return "", readProblem(err)

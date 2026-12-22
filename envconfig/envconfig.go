@@ -52,6 +52,8 @@ type Error struct {
 // the person who sets the variable.
 func (e *Error) Error() string { return e.Name + ": " + e.Reason }
 
+const wantBool = "true or false"
+
 // errRange makes a parsed number outside its range a failure. No caller sees it.
 var errRange = errors.New("out of range")
 
@@ -107,12 +109,9 @@ func (e *Env) IsSet(name string) bool { return e.value(name) != "" }
 // Do not use it to pick a name for [Env.Secret] or [Env.Token]: it does not look
 // at the _FILE variables.
 func (e *Env) First(name string, aliases ...string) string {
-	if e.IsSet(name) {
-		return name
-	}
-	for _, alias := range aliases {
-		if e.IsSet(alias) {
-			return alias
+	if !e.IsSet(name) {
+		if i := slices.IndexFunc(aliases, e.IsSet); i >= 0 {
+			return aliases[i]
 		}
 	}
 	return name
@@ -151,7 +150,16 @@ func (e *Env) String(name, def string) string {
 
 // Bool returns the value as [strconv.ParseBool] reads it, or def.
 func (e *Env) Bool(name string, def bool) bool {
-	return e.Parse(name, def, "true or false", strconv.ParseBool)
+	return e.Parse(name, def, wantBool, strconv.ParseBool)
+}
+
+// OptionalBool is [Env.Bool] for a flag that means something else when it is
+// unset than when it is false. It returns nil when the variable is unset or bad.
+func (e *Env) OptionalBool(name string) *bool {
+	return e.Parse(name, nil, wantBool, func(s string) (*bool, error) {
+		b, err := strconv.ParseBool(s)
+		return &b, err
+	})
 }
 
 // Int returns a decimal integer from lo to hi, or def. Pass [math.MaxInt] as hi

@@ -28,7 +28,7 @@ No error holds a value, a path or the content of a file, in its text or in its c
 
 | Reader | Text after `NAME: ` |
 |---|---|
-| `Bool` | `want true or false` |
+| `Bool`, `OptionalBool` | `want true or false` |
 | `Int` | `want an integer from 1 to 65535`, or `want an integer of at least 0` when the upper bound is `math.MaxInt` |
 | `Duration` | `want a duration such as 30s or 5m, at least 1s` |
 | `OneOf` | `want one of stdio, http` |
@@ -45,6 +45,7 @@ A problem with a secret file is reported under the `_FILE` name.
 
 Every value but a secret is trimmed with `strings.TrimSpace`, so one that holds only white space counts as unset. Defaults are returned unchecked, which lets a server use a port of 0 for "not set" next to a range of 1 to 65535.
 
+- `OptionalBool` returns nil for a flag that is unset or bad, the form `policy.ResolveAccess` takes. `IsSet` with `Bool` would turn a bad value into a flag nobody set.
 - `Duration` has a floor and no ceiling, and the floor is inclusive: "above zero" is a floor of a millisecond or a second. A bare number is an error, because its unit would be a guess.
 - `OneOf` compares case. A server that accepts `INFO` as a log level uses `Parse` with the `UnmarshalText` method of `slog.Level`.
 - `Parse` covers what has no reader of its own: a float, a percentage, an address, an access level (`policy.ParseAccess`).
@@ -58,14 +59,13 @@ Every value but a secret is trimmed with `strings.TrimSpace`, so one that holds 
 - One trailing LF or CRLF is dropped from either source, and nothing else, because a password can start or end with a space.
 - A value, file or path that is set but blank is an error. Reading it as unset would start a server without the credential, and an HTTP server without a token may serve anyone.
 - The read stops after 1 MiB, so a path such as `/dev/zero` cannot fill the memory. There is no check for a regular file, so a pipe such as `/dev/fd/63` works.
-- "" without an error means neither is set. `Require("X", "X_FILE")` turns that into an error, and adds no second error when the file was set but could not be read.
+- "" without an error means neither is set. `Require("X", "X_FILE")` turns that into an error, and adds no second error when the file was set but could not be read. A secret that is set but blank gets both errors, because `Require` reads blank as unset.
 
 `Token(name)` is `Secret` for a credential that travels in an HTTP header. It also trims the ASCII white space around the value and rejects a control character other than tab, which net/http refuses to send (`net/http/transport.go:600`) and to accept (`net/http/server.go:1078`, both Go 1.27.5). A password stays with `Secret`.
 
 ## Names
 
 - `First(name, aliases...)` returns the first name that is set. It composes with the readers other than `Secret` and `Token`, so an error names the variable that supplied the value, and the server can log which one it was.
-- `IsSet` with `Bool` gives the tri-state flag `policy.ResolveAccess` takes (`ExampleLoad` shows it).
 - `Reject` records a problem the server finds itself: two settings that conflict, or a removed variable that is still set (`if e.IsSet("OLD") { e.Reject("OLD", "no longer supported, use NEW") }`).
 
 ## Not included

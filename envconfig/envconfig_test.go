@@ -48,8 +48,14 @@ func TestValues(t *testing.T) {
 	const other = -1
 	upper := func(s string) (string, error) { return strings.ToUpper(s), nil }
 	readers := map[string]func(*envconfig.Env) any{
-		"String":   func(e *envconfig.Env) any { return e.String("X", "def") },
-		"Bool":     func(e *envconfig.Env) any { return e.Bool("X", true) },
+		"String": func(e *envconfig.Env) any { return e.String("X", "def") },
+		"Bool":   func(e *envconfig.Env) any { return e.Bool("X", true) },
+		"OptionalBool": func(e *envconfig.Env) any {
+			if b := e.OptionalBool("X"); b != nil {
+				return *b
+			}
+			return nil
+		},
 		"Int":      func(e *envconfig.Env) any { return e.Int("X", 0, 1, 65535) },
 		"IntMin":   func(e *envconfig.Env) any { return e.Int("X", other, 0, math.MaxInt) },
 		"Duration": func(e *envconfig.Env) any { return e.Duration("X", 0, time.Second) },
@@ -71,6 +77,10 @@ func TestValues(t *testing.T) {
 		{"Bool", "", true, ""},
 		{"Bool", " false ", false, ""},
 		{"Bool", "no", true, "X: want true or false"},
+		{"OptionalBool", "", nil, ""},
+		{"OptionalBool", "false", false, ""},
+		{"OptionalBool", "true", true, ""},
+		{"OptionalBool", "no", nil, "X: want true or false"},
 		{"Int", "", 0, ""},
 		{"Int", "1", 1, ""},
 		{"Int", "65535", 65535, ""},
@@ -97,13 +107,9 @@ func TestValues(t *testing.T) {
 		t.Run(fmt.Sprintf("%s %q", tt.reader, tt.value), func(t *testing.T) {
 			t.Parallel()
 			var got any
-			err := envconfig.Load(env(map[string]string{"X": tt.value}), func(e *envconfig.Env) { got = readers[tt.reader](e) })
+			text := strings.Join(problems(t, map[string]string{"X": tt.value}, func(e *envconfig.Env) { got = readers[tt.reader](e) }), "\n")
 			if fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", tt.want) {
 				t.Errorf("got %#v, want %#v", got, tt.want)
-			}
-			text := ""
-			if err != nil {
-				text = err.Error()
 			}
 			if text != tt.problem {
 				t.Errorf("error %q, want %q", text, tt.problem)
@@ -162,10 +168,14 @@ func TestSecret(t *testing.T) {
 	file := func(content string) map[string]string { return map[string]string{"X_FILE": writeFile(t, content)} }
 	inline := func(value string) map[string]string { return map[string]string{"X": value} }
 	const ctl = " holds a control character"
-	tests := map[string]struct {
+	type secretCase struct {
 		vars                               map[string]string
 		plain, plainErr, header, headerErr string
-	}{
+	}
+	fails := func(vars map[string]string, problem string) secretCase {
+		return secretCase{vars: vars, plainErr: problem, headerErr: problem}
+	}
+	tests := map[string]secretCase{
 		"unset":            {vars: nil},
 		"one LF":           {vars: file(" s\n\n"), plain: " s\n", header: "s"},
 		"one CRLF":         {vars: inline(" s\r\n\r\n"), plain: " s\r\n", header: "s"},
@@ -173,20 +183,12 @@ func TestSecret(t *testing.T) {
 		"tab":              {vars: inline("a\tb"), plain: "a\tb", header: "a\tb"},
 		"control in value": {vars: inline("a\nb"), plain: "a\nb", headerErr: "X: the value" + ctl},
 		"control in file":  {vars: file("a\x7fb"), plain: "a\x7fb", headerErr: "X_FILE: the file" + ctl},
-		"blank value":      {vars: inline(" \n"), plainErr: "X: the value is blank", headerErr: "X: the value is blank"},
-		"blank file":       {vars: file(" \n"), plainErr: "X_FILE: the file is blank", headerErr: "X_FILE: the file is blank"},
-		"blank path":       {vars: map[string]string{"X_FILE": " "}, plainErr: "X_FILE: the path is blank", headerErr: "X_FILE: the path is blank"},
-		"both": {
-			vars:      map[string]string{"X": " ", "X_FILE": "nowhere"},
-			plainErr:  "X: set together with X_FILE, want only one of them",
-			headerErr: "X: set together with X_FILE, want only one of them",
-		},
-		"largest file": {vars: file(strings.Repeat("s", limit)), plain: strings.Repeat("s", limit), header: strings.Repeat("s", limit)},
-		"too large": {
-			vars:      file(strings.Repeat("s", limit+1)),
-			plainErr:  "X_FILE: the file is larger than 1 MiB",
-			headerErr: "X_FILE: the file is larger than 1 MiB",
-		},
+		"blank value":      fails(inline(" \n"), "X: the value is blank"),
+		"blank file":       fails(file(" \n"), "X_FILE: the file is blank"),
+		"blank path":       fails(map[string]string{"X_FILE": " "}, "X_FILE: the path is blank"),
+		"both":             fails(map[string]string{"X": " ", "X_FILE": "nowhere"}, "X: set together with X_FILE, want only one of them"),
+		"largest file":     {vars: file(strings.Repeat("s", limit)), plain: strings.Repeat("s", limit), header: strings.Repeat("s", limit)},
+		"too large":        fails(file(strings.Repeat("s", limit+1)), "X_FILE: the file is larger than 1 MiB"),
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -249,6 +251,7 @@ func TestErrorsNeverHoldInput(t *testing.T) {
 		want any
 	}{
 		"Bool":             {inline, func(e *envconfig.Env) any { return e.Bool("X", false) }, false},
+		"OptionalBool":     {inline, func(e *envconfig.Env) any { return e.OptionalBool("X") }, (*bool)(nil)},
 		"Int":              {inline, func(e *envconfig.Env) any { return e.Int("X", 7, 0, 9) }, 7},
 		"Duration":         {inline, func(e *envconfig.Env) any { return e.Duration("X", 7, 0) }, time.Duration(7)},
 		"OneOf":            {inline, func(e *envconfig.Env) any { return e.OneOf("X", "def", "a") }, "def"},
