@@ -9,7 +9,9 @@
 //   - fence: an untrusted-data fence for tool and resource output.
 //   - mcptest: an in-memory client session helper, tool-quality checks and a
 //     golden file of the tool surface.
+//   - envconfig: environment settings and _FILE secrets, with errors that never
+//     repeat a value.
 //
-// Later releases are planned to add serve, envconfig, redact, doctor and httpretry.
+// Later releases are planned to add serve, redact, doctor and httpretry.
 // The plan, package list and release order are in docs/plan.md.
 package ruori
