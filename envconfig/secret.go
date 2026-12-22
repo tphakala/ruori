@@ -39,8 +39,8 @@ func (e *Env) Secret(name string) string {
 
 // Token is [Env.Secret] for a credential sent in an HTTP header, such as a
 // bearer token or an API key. It also drops the space, tab, CR and LF characters
-// around the value and rejects a control character other than tab inside it,
-// which net/http refuses to send (net/http/transport.go:600, Go 1.27.5).
+// around the value and rejects an ASCII control character other than tab inside
+// it, which net/http refuses to send (net/http/transport.go:600, Go 1.27.5).
 func (e *Env) Token(name string) string {
 	s, from, what := e.secret(name)
 	s = textproto.TrimString(s)
