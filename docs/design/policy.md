@@ -85,7 +85,7 @@ The guarded `next`. Every `next` handed to a hook, not only the innermost, check
 
 What `next` returns for a tool registered with `AddTool`, checked against go-sdk v1.9.1:
 
-- an error result whose `GetError` holds a `*HandlerError` is the handler's: an error it returned (a `fence.Refuse` error included, with a `*fence.RefusalError` inside) or an error result it built. The text is not yet fenced, and `Unwrap` gives `fence.Inspectable` of the handler's error;
+- an error result whose `GetError` holds a `*HandlerError` is the handler's: an error it returned (a `fence.Refuse` error included, with a `*fence.RefusalError` inside) or an error result it built. The fence middleware has not handled it yet, and `Unwrap` gives `fence.Inspectable` of the handler's error;
 - an error result without one is an argument the SDK refused, and the handler did not run, when nothing between the hook and the tool answered the call. A later hook, or middleware added to the server before `Install`, can also return one of its own, and so can the stack of an earlier `Install` after a dropped context (see "Once per call");
 - a non-nil error is never a refused argument. It is a bare non-nil `*jsonrpc.Error` from the handler or the SDK, a failure the SDK returns as an error after the handler ran (such as an output that does not match the tool's output schema), or an error of a later hook or of such middleware;
 - a result is never nil when the error is nil: go-sdk replaces a raw handler's nil result with an empty one (go-sdk v1.9.1 `mcp/server.go:1076-1078`), and so does the `next` of a hook for a later hook that returned neither. A result of another type is an error.

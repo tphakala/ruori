@@ -36,7 +36,7 @@ type CallInfo struct {
 //
 //   - An error result whose GetError holds a [*HandlerError] is the handler's:
 //     an error it returned (a fence.Refuse error included) or an error result
-//     it built. Its text is not yet fenced.
+//     it built. The fence middleware has not handled it yet.
 //   - An error result without one is an argument the SDK refused, and the
 //     handler did not run, when nothing between this hook and the tool answered
 //     the call. A later hook, or middleware added to the server before Install,

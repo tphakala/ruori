@@ -92,7 +92,8 @@ func (customClass) isClass()         {}
 // A policy enables the class only when the class itself is in
 // [Policy.Classes]; no [Access] level does. Define a class once and use that
 // value everywhere: one with the same name and another base or other needs is
-// another class, and [Policy.Validate] and [Registrar.Finish] report the mix.
+// another class. [Policy.Validate] reports a mix within the policy, and
+// [Registrar.Finish] one between a tool's class and the policy's.
 //
 // Custom panics on a name outside [a-z][a-z0-9_-]*, on a built-in name, on an
 // invalid base or hint, and on needs no annotations can meet: both values of one
