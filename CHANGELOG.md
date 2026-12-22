@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `policy`: a call hook, and any receiving middleware on the server, get the error of a handler registered with `AddTool` inside a `*HandlerError`, so compare it with `errors.Is` and `errors.As`, not with `==` or a type assertion. A bare non-nil `*jsonrpc.Error` is not wrapped. An error result the handler built without `SetError` records one too, so its `GetError` is no longer nil. An error the handler recorded with `SetError` on an error result now goes through `fence.Inspectable` before hooks and middleware see it.
+- `policy`: a call hook, and any receiving middleware on the server, get the error of a handler registered with `AddTool` inside a `*HandlerError`, so compare it with `errors.Is` and `errors.As`, not with `==` or a type assertion. A bare non-nil `*jsonrpc.Error` the handler returns is not wrapped. An error result the handler built without `SetError` records one too, so its `GetError` is no longer nil. An error the handler recorded with `SetError` on an error result now goes through `fence.Inspectable` before hooks and middleware see it.
 - `policy`: `Registrar.Finish` returns an error for a tool whose class has the name of a policy class but another base or other required hints. The tool was hidden without an error before.
 - `policy`: `Policy.Validate` also rejects one class name with different required hints, and its message names both definitions.
 

@@ -117,11 +117,13 @@ func (e *fencedError) Error() string { return e.text }
 // The error recorded with SetError on a result, and the error a failed request
 // matches, are the handler's error for middleware added later, unless it holds
 // a nil pointer: then they are the [Inspectable] replacement, and
-// [errors.Unwrap] does not reach the handler's own error. When the detail of a
-// [RefuseWith] error cannot be marshaled, the recorded error is joined to the
-// [*MarshalError]. Adding it twice is meant for one fence: with two
-// different fences, the outer one renders the detail of a tools/call error with
-// its own fence, and a failed request keeps the message the inner one made.
+// [errors.Unwrap] does not reach the handler's own error. For a tool added with
+// policy.AddTool the recorded error is a *policy.HandlerError around either.
+// When the detail of a [RefuseWith] error cannot be marshaled, the recorded
+// error is joined to the [*MarshalError]. Adding it twice is meant for one
+// fence: with two different fences, the outer one renders the detail of a
+// tools/call error with its own fence, and a failed request keeps the message
+// the inner one made.
 func (f *Fence) Middleware() mcp.Middleware {
 	f.mustInit()
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
