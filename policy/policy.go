@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// Policy says which tools are exposed. See the package documentation and
-// docs/design/policy.md for the decision order.
+// Policy says which tools are exposed, and which of them ask the user before they
+// run. See the package documentation and docs/design/policy.md for the decision
+// order.
 type Policy struct {
 	// Classes are the enabled classes. A class is enabled by identity: a
 	// custom class is enabled only when it is listed. Required.
@@ -21,19 +22,25 @@ type Policy struct {
 	Allow []string
 	// Deny hides the named tools. It applies after Allow.
 	Deny []string
+	// Confirm lists the classes whose tools run only after the user has agreed
+	// to the call in a form the client shows. A built-in class covers every
+	// [Custom] class on it too, so Delete covers Custom("purge", Delete); a
+	// custom class covers itself. A class that is not in Classes is no error.
+	// Empty asks about no call. A client that cannot show a form cannot run
+	// these tools; see [ErrNotConfirmed].
+	Confirm []Class
 }
 
 // Validate reports every problem in the policy, joined: a nil policy, no
 // classes, a nil, invalid or foreign class (see [Check]), an empty entry in a
 // list, a name in both Allow and Deny, and a class name used with two different
-// definitions (base or required hints). A policy that exposes no tools is
-// valid.
+// definitions (base or required hints), in Classes, in Confirm or across the
+// two. A policy that exposes no tools is valid, and so is an empty Confirm.
 func (p *Policy) Validate() error {
 	if p == nil {
 		return errors.New("policy: nil policy")
 	}
-	var errs []error
-	errs = append(errs, validateClasses(p.Classes)...)
+	errs := validateClasses(p.Classes, p.Confirm)
 	for _, l := range []struct {
 		name  string
 		items []string
@@ -52,13 +59,13 @@ func (p *Policy) Validate() error {
 	return errors.Join(errs...)
 }
 
-func validateClasses(classes []Class) []error {
-	if len(classes) == 0 {
-		return []error{errors.New("policy: no classes")}
-	}
+func validateClasses(classes, confirm []Class) []error {
 	var errs []error
-	defined := make(map[string]Class, len(classes))
-	for _, c := range classes {
+	if len(classes) == 0 {
+		errs = append(errs, errors.New("policy: no classes"))
+	}
+	defined := make(map[string]Class, len(classes)+len(confirm))
+	for _, c := range slices.Concat(classes, confirm) {
 		if err := checkClass(c); err != nil {
 			errs = append(errs, err)
 			continue
@@ -72,13 +79,24 @@ func validateClasses(classes []Class) []error {
 }
 
 // String describes the policy for a startup log, for example
-// "classes=read,write toolsets=all allow=all deny=x". A nil policy is "<nil>".
+// "classes=read,write toolsets=all allow=all deny=x confirm=none". A nil policy
+// is "<nil>".
 func (p *Policy) String() string {
 	if p == nil {
 		return nilText
 	}
-	names := make([]string, len(p.Classes))
-	for i, c := range p.Classes {
+	return "classes=" + listOr(classNames(p.Classes), "none") +
+		" toolsets=" + listOr(p.Toolsets, "all") +
+		" allow=" + listOr(p.Allow, "all") +
+		" deny=" + listOr(p.Deny, "none") +
+		" confirm=" + listOr(classNames(p.Confirm), "none")
+}
+
+// classNames returns the names of the classes for [Policy.String], which also
+// prints a policy that is not valid.
+func classNames(classes []Class) []string {
+	names := make([]string, len(classes))
+	for i, c := range classes {
 		switch c.(type) {
 		case nil:
 			names[i] = nilText
@@ -88,10 +106,7 @@ func (p *Policy) String() string {
 			names[i] = fmt.Sprintf("<%T>", c)
 		}
 	}
-	return "classes=" + listOr(names, "none") +
-		" toolsets=" + listOr(p.Toolsets, "all") +
-		" allow=" + listOr(p.Allow, "all") +
-		" deny=" + listOr(p.Deny, "none")
+	return names
 }
 
 func listOr(items []string, empty string) string {
@@ -102,10 +117,10 @@ func listOr(items []string, empty string) string {
 }
 
 // setOf returns the set of the items.
-func setOf(items []string) map[string]bool {
-	set := make(map[string]bool, len(items))
-	for _, s := range items {
-		set[s] = true
+func setOf[T comparable](items []T) map[T]bool {
+	set := make(map[T]bool, len(items))
+	for _, item := range items {
+		set[item] = true
 	}
 	return set
 }

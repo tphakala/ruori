@@ -40,7 +40,9 @@ func (inventory) Hosts(_ context.Context, _ string) ([]string, error) {
 func ExampleNewRegistrar() {
 	var client inventory
 	data := fence.MustNew("inventory", "")
-	p := &policy.Policy{Classes: policy.AccessRead.Classes()}
+	// Confirm asks the user before a delete tool runs, in case the operator
+	// enables that class.
+	p := &policy.Policy{Classes: policy.AccessRead.Classes(), Confirm: []policy.Class{policy.Delete}}
 	r, err := policy.NewRegistrar(p, data)
 	if err != nil {
 		panic(err)
@@ -91,7 +93,7 @@ func ExampleNewRegistrar() {
 		&mcp.ServerOptions{Instructions: data.Instructions(), SchemaCache: r.SchemaCache()})
 	r.Install(s)
 	// Output:
-	// policy: classes=read toolsets=all allow=all deny=none
+	// policy: classes=read toolsets=all allow=all deny=none confirm=delete
 	// exposed: [list_hosts]
 	// hidden: [delete_host]
 }
@@ -158,8 +160,8 @@ func ExampleRegistrar_Use() {
 }
 
 // ExampleHandlerError shows a hook that answers every failure of a tool with
-// the server's own words and leaves an argument the SDK refused as it is, so
-// the client can read what to correct.
+// the server's own words. It leaves an argument the SDK refused as it is, so the
+// client can read what to correct, and a call the user did not confirm.
 func ExampleHandlerError() {
 	const reason = "the inventory call failed"
 	r, err := policy.NewRegistrar(&policy.Policy{Classes: policy.AccessRead.Classes()}, fence.MustNew("inventory", ""))
@@ -173,7 +175,7 @@ func ExampleHandlerError() {
 		if err == nil {
 			failed, ok := errors.AsType[*policy.HandlerError](res.GetError())
 			if !ok {
-				return res, nil // a success, or an argument the SDK refused
+				return res, nil // a success, a refused argument or a call the user did not confirm
 			}
 			err = failed
 		}
@@ -196,7 +198,7 @@ func ExampleHandlerError() {
 	// The handler fails for the first call. The SDK refuses the argument of the
 	// second.
 	for _, args := range []map[string]any{{"space": "lab"}, {"space": 7}} {
-		text := callExample(s, "list_hosts", args)
+		text := callExample(s, nil, "list_hosts", args)
 		fmt.Println("fixed reason:", text == reason)
 		fmt.Println("validation message:", strings.Contains(text, "validating"))
 	}
@@ -208,13 +210,57 @@ func ExampleHandlerError() {
 	// validation message: true
 }
 
+// ExamplePolicy_confirm shows a delete tool that runs only after the user of
+// the client has agreed to the call.
+func ExamplePolicy_confirm() {
+	r, err := policy.NewRegistrar(&policy.Policy{
+		Classes: policy.AccessFull.Classes(),
+		Confirm: []policy.Class{policy.Delete},
+	}, fence.MustNew("inventory", ""))
+	if err != nil {
+		panic(err)
+	}
+	policy.AddTool(r, policy.Delete, &mcp.Tool{
+		Name:        "delete_host",
+		Description: "Deletes a host. This is destructive and cannot be undone.",
+		Annotations: policy.AnnotateDelete("Delete a host"),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in deleteHostInput) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "deleted " + in.Name}}}, nil, nil
+	})
+	if err := r.Finish(); err != nil {
+		panic(err)
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "inventory", Version: "v1"}, nil)
+	r.Install(s)
+
+	// The client shows the question. This user keeps web-1.
+	user := &mcp.ClientOptions{ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		fmt.Println(req.Params.Message)
+		if strings.Contains(req.Params.Message, "web-1") {
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"confirm": true}}, nil
+	}}
+	for _, name := range []string{"web-1", "web-2"} {
+		fmt.Println(callExample(s, user, "delete_host", map[string]any{"name": name}))
+	}
+
+	// Output:
+	// delete_host ("Delete a host") will run with this argument if you agree:
+	// "name": "web-1"
+	// delete_host did not run: the user declined it. Do not call it again unless the user asks for it.
+	// delete_host ("Delete a host") will run with this argument if you agree:
+	// "name": "web-2"
+	// deleted web-2
+}
+
 // exampleCtx is the context of the examples, which have no *testing.T to take
 // one from.
 var exampleCtx = context.Background()
 
-// callExample calls a tool of s over an in-memory session and returns the text
-// of the result.
-func callExample(s *mcp.Server, tool string, args map[string]any) string {
+// callExample calls a tool of s over an in-memory session, with a client made
+// with opts, and returns the text of the result.
+func callExample(s *mcp.Server, opts *mcp.ClientOptions, tool string, args map[string]any) string {
 	ctx := exampleCtx
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ss, err := s.Connect(ctx, serverTransport, nil)
@@ -222,7 +268,7 @@ func callExample(s *mcp.Server, tool string, args map[string]any) string {
 		panic(err)
 	}
 	defer func() { _ = ss.Close() }()
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v1"}, nil).Connect(ctx, clientTransport, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v1"}, opts).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		panic(err)
 	}

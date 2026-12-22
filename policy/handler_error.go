@@ -18,9 +18,14 @@ import (
 //
 //	failed, ok := errors.AsType[*policy.HandlerError](res.GetError())
 //
-// An argument the SDK refused is an error result without one; [CallHook] says
-// what else can be. A bare non-nil *jsonrpc.Error the handler returns is not
-// marked: it is a protocol error and arrives as the error of next.
+// It also marks a call that [Policy].Confirm ended after the handler had run: the
+// tool asked for input itself, and when the answer came the server no longer knew
+// the call, got other arguments with it, or the tool was busy.
+//
+// An argument the SDK refused and a call the user did not confirm
+// ([ErrNotConfirmed]) are error results without one; [CallHook] says what else
+// can be. A bare non-nil *jsonrpc.Error the handler returns is not marked: it is
+// a protocol error and arrives as the error of next.
 //
 // [errors.Is] and [errors.As] see the handler's error through it, and so does
 // the fence, so a fence.Refuse error stays a refusal. What the client sees is

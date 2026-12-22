@@ -87,6 +87,13 @@ func newRegistrar(t *testing.T, p *policy.Policy) *policy.Registrar {
 	return r
 }
 
+func finish(t *testing.T, r *policy.Registrar) {
+	t.Helper()
+	if err := r.Finish(); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+}
+
 func newServer() *mcp.Server {
 	return mcp.NewServer(&mcp.Implementation{Name: "registrar-test", Version: "v0"}, nil)
 }

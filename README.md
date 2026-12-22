@@ -11,7 +11,7 @@ The project is pre-release. Packages and release targets are listed below; the f
 
 | Package | Purpose | Release |
 |---|---|---|
-| `policy` | Tool classes, annotation presets, and a registrar that exposes only the tools a policy allows | v0.1.0 |
+| `policy` | Tool classes, annotation presets, and a registrar that exposes only the tools a policy allows and asks the user before it runs the ones you choose | v0.1.0 |
 | `fence` | One untrusted-data fence for tool and resource output | v0.1.0 |
 | `mcptest` | In-memory client session helper, tool-quality checks and a golden file of the tool surface | v0.1.0 |
 | `serve` | stdio, streamable HTTP and unix socket runners | v0.3.0 |
@@ -26,7 +26,10 @@ A server registers every tool through a `policy.Registrar`, which keeps the tool
 
 ```go
 data := fence.MustNew("inventory", "")
-p := &policy.Policy{Classes: policy.AccessRead.Classes()}
+p := &policy.Policy{
+	Classes: policy.AccessRead.Classes(),
+	Confirm: []policy.Class{policy.Delete}, // ask the user before a delete, once the policy exposes one
+}
 r, err := policy.NewRegistrar(p, data)
 if err != nil {
 	return err
@@ -56,7 +59,9 @@ s := mcp.NewServer(impl, &mcp.ServerOptions{
 r.Install(s)
 ```
 
-At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `Install` also seals the server: a tool added to it some other way under a name the policy does not expose is neither listed nor callable. And it fences the errors the server returns: a handler error, an argument error from the SDK and an error from a resource read reach the client inside the fence. A `fence.Refuse` error and a fence marshal error are the server's own words and stay unfenced. So does a bare `*jsonrpc.Error`, such as the SDK's unknown-tool error, so a handler must not return one built from upstream text. A `fence.RefuseWith` error shows its reason unfenced and its upstream detail inside the fence. `Use` adds a call hook that runs around every call to an exposed tool, inside the seal and the fence, for example to refuse calls once a credential has expired or to log each call; `ExampleRegistrar_Use` shows one. A hook can tell a handler's failure from an argument the SDK refused (`policy.HandlerError`); `ExampleHandlerError` shows a hook that answers the first with fixed text and leaves the second readable. `AccessRead` is the recommended default for a new server, so an unset environment exposes no write or delete tool. `ExampleNewRegistrar` in the `policy` package is the runnable version; keep the two in sync.
+At the `read` access level only `list_hosts` reaches the server; `delete_host` is not listed and cannot be called. `Install` also seals the server: a tool added to it some other way under a name the policy does not expose is neither listed nor callable. And it fences the errors the server returns: a handler error, an argument error from the SDK and an error from a resource read reach the client inside the fence. A `fence.Refuse` error and a fence marshal error are the server's own words and stay unfenced. So does a bare `*jsonrpc.Error`, such as the SDK's unknown-tool error, so a handler must not return one built from upstream text. A `fence.RefuseWith` error shows its reason unfenced and its upstream detail inside the fence. `Use` adds a call hook that runs around every call to an exposed tool, inside the seal and the fence, for example to refuse calls once a credential has expired or to log each call; `ExampleRegistrar_Use` shows one. A hook can tell a handler's failure from an argument the SDK refused (`policy.HandlerError`) and from a call the user did not confirm (`policy.ErrNotConfirmed`); `ExampleHandlerError` shows a hook that answers the first with fixed text and leaves the others readable. `AccessRead` is the recommended default for a new server, so an unset environment exposes no write or delete tool. `ExampleNewRegistrar` in the `policy` package is the runnable version; keep the two in sync.
+
+`Confirm` lists the classes whose tools ask the user first. The client shows the tool and its arguments in a form (MCP elicitation), and the tool runs once for each yes. A no reaches the model as a refusal it can read, and so does a call from a client that cannot show the form. There is no `confirm: true` argument to use instead, because the model could set it on its own. `ExamplePolicy_confirm` is the runnable version.
 
 One test lints the tools the server lists and checks that they are exactly the exposed ones. A second lints every registered tool, hidden ones included, and compares them with a golden file:
 
