@@ -6,7 +6,7 @@ Design note for `github.com/tphakala/ruori/serve`. The tests pin the rules below
 
 solidserver-mcp, centreon-mcp-go, panos-mcp-go, agy-mcp and jev-mcp each have their own runners, and the copies differ in what they get right: which timeouts they set, whether a stop loses the calls that are running, whether a readiness error reaches the client, what a second start does to the socket of the first, and which addresses need a token. `serve` is one set of runners for all of them:
 
-- `Stdio` serves one session on stdin and stdout.
+- `Stdio` serves one session on stdin and stdout, or on another transport in a test.
 - `HTTP` serves streamable HTTP on a TCP address, `Unix` on a unix socket, and `Listener` on a listener the caller made.
 
 ## Stopping
@@ -94,7 +94,7 @@ What is left after the last answer gets 1 second and is then cut: event streams 
 
 ## Limits
 
-- A line that is no message breaks a stdio session while stdin stays open. If the only tool still running then is one whose call was cancelled, `Stdio` waits for it until a stop.
+- A line that is no message breaks a stdio session while stdin stays open. If the only handlers still running then are for notifications or for calls that were cancelled, `Stdio` waits for them until a stop.
 - A client that sends `subscriptions/listen` in a session of an older protocol keeps a POST open, so the drain runs to its limit.
 - A stop does not close the HTTP sessions, because the SDK's handler has no exported method for it. In a program that goes on running they stay until `SessionTimeout`, or for good when that is off. When the drain has run out, handlers can still be running as well.
 - A readiness check that never returns leaves `/ready` at 503 until the process restarts.

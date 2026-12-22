@@ -517,7 +517,7 @@ func TestStoppedBeforeStart(t *testing.T) {
 		"address": func(ctx context.Context) error { return HTTP(ctx, "127.0.0.1:0", opts) },
 		"unix":    func(ctx context.Context) error { return Unix(ctx, socket, opts) },
 		"stale":   func(ctx context.Context) error { return Unix(ctx, "stale.sock", opts) },
-		"stdio":   func(ctx context.Context) error { return session(ctx, newWaiter().server, server, nil) },
+		"stdio":   func(ctx context.Context) error { return Stdio(ctx, newWaiter().server, on(server, nil)) },
 	}
 	for name, run := range tests {
 		t.Run(name, func(t *testing.T) {

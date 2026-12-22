@@ -73,6 +73,16 @@ func always(s *mcp.Server) func(*http.Request) *mcp.Server {
 	return func(*http.Request) *mcp.Server { return s }
 }
 
+// on returns a copy of opts, which can be nil, with the transport.
+func on(transport mcp.Transport, opts *StdioOptions) *StdioOptions {
+	var o StdioOptions
+	if opts != nil {
+		o = *opts
+	}
+	o.Transport = transport
+	return &o
+}
+
 // runner is a runner that was started in the background.
 type runner struct {
 	stop  context.CancelFunc

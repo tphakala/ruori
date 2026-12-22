@@ -29,7 +29,7 @@ func (slowResult) MarshalJSON() ([]byte, error) {
 func startSession(tb testing.TB, s *mcp.Server, opts *StdioOptions, version string) (*runner, *mcp.ClientSession) {
 	tb.Helper()
 	serverSide, clientSide := mcp.NewInMemoryTransports()
-	r := start(tb, func(ctx context.Context) error { return session(ctx, s, serverSide, opts) })
+	r := start(tb, func(ctx context.Context) error { return Stdio(ctx, s, on(serverSide, opts)) })
 	c := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v0"}, &mcp.ClientOptions{
 		// With protocol 2026-07-28 this handler makes the client send
 		// subscriptions/listen, a call that stays open.
@@ -208,7 +208,7 @@ func startRaw(tb testing.TB, s *mcp.Server, tool string, opts *StdioOptions) (*r
 	tb.Helper()
 	client, server := net.Pipe()
 	r := start(tb, func(ctx context.Context) error {
-		return session(ctx, s, &mcp.IOTransport{Reader: server, Writer: server}, opts)
+		return Stdio(ctx, s, on(&mcp.IOTransport{Reader: server, Writer: server}, opts))
 	})
 	go func() { _, _ = io.Copy(io.Discard, client) }()
 	for _, line := range []string{
@@ -336,8 +336,8 @@ func TestStdioFails(t *testing.T) {
 	broken := errors.New("broken")
 	for name, transport := range map[string]brokenTransport{"connect": {dial: broken}, "read": {read: broken}} {
 		t.Run(name, func(t *testing.T) {
-			if err := session(t.Context(), newWaiter().server, transport, nil); !errors.Is(err, broken) {
-				t.Errorf("session returned %v, want the error of the transport", err)
+			if err := Stdio(t.Context(), newWaiter().server, on(transport, nil)); !errors.Is(err, broken) {
+				t.Errorf("Stdio returned %v, want the error of the transport", err)
 			}
 		})
 	}

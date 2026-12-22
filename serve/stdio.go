@@ -23,6 +23,11 @@ type StdioOptions struct {
 	// which writes to stderr unless the program changed it. It must not write to
 	// stdout, which carries the protocol.
 	Logger *slog.Logger
+
+	// Transport replaces stdin and stdout, so that a test does not have to. nil
+	// means those two. On a transport other than [mcp.IOTransport], a handler that
+	// is still running can hide that the client has left.
+	Transport mcp.Transport
 }
 
 // Stdio serves one session on stdin and stdout until ctx is cancelled or the
@@ -30,10 +35,6 @@ type StdioOptions struct {
 // cancels the running calls and drops their answers. Stdio waits until they have
 // returned, at most for the drain timeout.
 func Stdio(ctx context.Context, server *mcp.Server, opts *StdioOptions) error {
-	return session(ctx, server, &mcp.StdioTransport{}, opts)
-}
-
-func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, opts *StdioOptions) error {
 	if server == nil {
 		return errors.New("serve: the server is nil")
 	}
@@ -43,6 +44,10 @@ func session(ctx context.Context, server *mcp.Server, transport mcp.Transport, o
 	timeout, logger, err := common(opts.DrainTimeout, opts.Logger)
 	if err != nil {
 		return err
+	}
+	transport := opts.Transport
+	if transport == nil { // what mcp.StdioTransport does (go-sdk v1.9.1 mcp/transport.go:137)
+		transport = &mcp.IOTransport{Reader: os.Stdin, Writer: keepOpen{os.Stdout}}
 	}
 
 	var calls inflight
@@ -107,17 +112,14 @@ func report(broken chan<- error, err error) {
 	}
 }
 
-// watch makes a transport on byte streams report the first read that fails. The
-// client has left then, and the session ends only when every handler has returned.
+// watch makes an [mcp.IOTransport] report the first read that fails. The client
+// has left then, and the session ends only when every handler has returned.
 func watch(transport mcp.Transport, broken chan<- error) mcp.Transport {
-	switch t := transport.(type) {
-	case *mcp.StdioTransport:
-		return &mcp.IOTransport{Reader: &watchedReader{os.Stdin, broken}, Writer: keepOpen{os.Stdout}, MaxLineLength: t.MaxLineLength}
-	case *mcp.IOTransport:
-		return &mcp.IOTransport{Reader: &watchedReader{t.Reader, broken}, Writer: t.Writer, MaxLineLength: t.MaxLineLength}
-	default:
+	t, ok := transport.(*mcp.IOTransport)
+	if !ok {
 		return transport
 	}
+	return &mcp.IOTransport{Reader: &watchedReader{t.Reader, broken}, Writer: t.Writer, MaxLineLength: t.MaxLineLength}
 }
 
 type watchedReader struct {
@@ -134,7 +136,7 @@ func (r *watchedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// keepOpen does not close stdout, as [mcp.StdioTransport] does not.
+// keepOpen leaves stdout open when the session closes.
 type keepOpen struct{ io.Writer }
 
 func (keepOpen) Close() error { return nil }
