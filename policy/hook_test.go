@@ -563,6 +563,9 @@ func failingHandlers() map[string]mcp.ToolHandlerFor[nameInput, any] {
 		"imitates_the_sdk":   failAs[nameInput](errors.New(`validating "arguments": ` + forged)),
 		"protocol_error":     failAs[nameInput](&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "bare protocol error"}),
 		"nil_protocol_error": failAs[nameInput](nilWire),
+		// Only a bare *jsonrpc.Error is a protocol error.
+		"wrapped_protocol_error": failAs[nameInput](fmt.Errorf("upstream: %w", &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: forged})),
+		"refuses":                failAs[nameInput](fence.Refuse("not today")),
 		"built_result": func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{IsError: true}, nil, nil
 		},
