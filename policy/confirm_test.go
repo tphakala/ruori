@@ -592,30 +592,38 @@ func TestConfirmShowsEveryArgument(t *testing.T) {
 // must not play down an argument that one of them can name.
 func TestConfirmMarksNoArgumentTheSchemaCanName(t *testing.T) {
 	t.Parallel()
-	for name, more := range map[string]string{
-		"allOf":                 `"allOf":[{"properties":{"force":{}}}]`,
-		"anyOf":                 `"anyOf":[{"properties":{"force":{}}}]`,
-		"oneOf":                 `"oneOf":[{"properties":{"force":{}}}]`,
-		"then":                  `"if":{"properties":{"force":{}}},"then":{"properties":{"force":{}}}`,
-		"dependentSchemas":      `"dependentSchemas":{"name":{"properties":{"force":{}}}}`,
-		"patternProperties":     `"patternProperties":{"^f":{}}`,
-		"unevaluatedProperties": `"unevaluatedProperties":{}`,
-		"$ref":                  `"$ref":"#/$defs/more","$defs":{"more":{"properties":{"force":{}}}}`,
-		"dependencies":          `"dependencies":{"name":{"properties":{"force":{}}}}`,
+	const force = `{"name":"a","force":true}`
+	for name, tc := range map[string]struct{ schema, args string }{
+		"allOf":                 {`"properties":{"name":{}},"allOf":[{"properties":{"force":{}}}]`, force},
+		"anyOf":                 {`"properties":{"name":{}},"anyOf":[{"properties":{"force":{}}}]`, force},
+		"oneOf":                 {`"properties":{"name":{}},"oneOf":[{"properties":{"force":{}}}]`, force},
+		"then":                  {`"properties":{"name":{}},"if":{},"then":{"properties":{"force":{}}}`, force},
+		"dependentSchemas":      {`"properties":{"name":{}},"dependentSchemas":{"name":{"properties":{"force":{}}}}`, force},
+		"dependencies":          {`"properties":{"name":{}},"dependencies":{"name":{"properties":{"force":{}}}}`, force},
+		"patternProperties":     {`"properties":{"name":{}},"patternProperties":{"^f":{}}`, force},
+		"unevaluatedProperties": {`"properties":{"name":{}},"unevaluatedProperties":{}`, force},
+		"$ref":                  {`"properties":{"name":{}},"$ref":"#/$defs/more","$defs":{"more":{"properties":{"force":{}}}}`, force},
+		"a pattern before additionalProperties": {
+			`"patternProperties":{"^f":{"properties":{"hard":{}}}},"additionalProperties":{"properties":{"soft":{}}}`,
+			`{"force":{"hard":true}}`,
+		},
+		"allOf above the object": {
+			`"properties":{"force":{"properties":{"soft":{}}}},"allOf":[{"properties":{"force":{"properties":{"hard":{}}}}}]`,
+			`{"force":{"hard":true}}`,
+		},
+		"prefixItems": {`"properties":{"force":{"prefixItems":[{"properties":{"hard":{}}}],"items":{"properties":{"soft":{}}}}}`, `{"force":[{"hard":true}]}`},
+		"contains":    {`"properties":{"force":{"contains":{"properties":{"hard":{}}},"items":{"properties":{"soft":{}}}}}`, `{"force":[{"hard":true}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := asksForDelete(t)
-			addOwnSchema(r, "purge", "", `{"type":"object","properties":{"name":{}},`+more+`}`, func(any) {})
-			res, err := rawSession(t, r).CallTool(t.Context(), &mcp.CallToolParams{Name: "purge", Arguments: map[string]any{"name": "a", "force": true}})
+			addOwnSchema(r, "purge", "", `{"type":"object",`+tc.schema+`}`, func(any) {})
+			res, err := rawSession(t, r).CallTool(t.Context(), &mcp.CallToolParams{Name: "purge", Arguments: json.RawMessage(tc.args)})
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := `purge will run with these 2 arguments if you agree:
-"name": "a"
-"force": true`
-			if got := questionText(t, res); got != want {
-				t.Errorf("question = %s\nwant %s", got, want)
+			if got := questionText(t, res); strings.Contains(got, "ignore") {
+				t.Errorf("question = %s\nwant no note", got)
 			}
 		})
 	}

@@ -307,31 +307,33 @@ func hasDefault(schema map[string]any) bool {
 	return false
 }
 
-// named reports whether schema names every property in v, at any depth. It goes by
-// properties, items and additionalProperties. It also says yes for a schema that
-// lists no properties, and for one with another keyword that can name some.
+// named reports whether schema names every property in v, at any depth, going by
+// properties, items and additionalProperties. It also says yes for an object whose
+// schema lists no properties, and for anything under a schema with a keyword that
+// can name some elsewhere.
 func named(v any, schema map[string]any) bool {
+	for _, keyword := range []string{
+		"$ref", "allOf", "anyOf", "oneOf", "if", "dependentSchemas", "dependencies",
+		"patternProperties", "unevaluatedProperties", "prefixItems", "contains",
+	} {
+		if _, ok := schema[keyword]; ok {
+			return true
+		}
+	}
 	switch v := v.(type) {
 	case []any:
 		items, _ := schema["items"].(map[string]any)
 		return !slices.ContainsFunc(v, func(item any) bool { return !named(item, items) })
 	case map[string]any:
 		properties, closed := schema["properties"].(map[string]any)
-		for _, keyword := range []string{
-			"$ref", "allOf", "anyOf", "oneOf", "if", "dependentSchemas", "dependencies",
-			"patternProperties", "additionalProperties", "unevaluatedProperties",
-		} {
-			if _, ok := schema[keyword]; ok {
-				closed = false
-			}
-		}
+		others, open := schema["additionalProperties"]
 		for name, value := range v {
 			p, ok := properties[name]
-			if !ok && closed {
+			if !ok && closed && !open {
 				return false
 			}
 			if !ok {
-				p = schema["additionalProperties"]
+				p = others
 			}
 			if property, _ := p.(map[string]any); !named(value, property) {
 				return false
