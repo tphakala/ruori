@@ -181,6 +181,7 @@ func TestSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	const ctl = " holds a control character"
+	const mark = " starts with a byte order mark, want UTF-8 without one"
 	type secretCase struct {
 		vars                               map[string]string
 		plain, plainErr, header, headerErr string
@@ -199,6 +200,12 @@ func TestSecret(t *testing.T) {
 		"blank value":      fails(inline(" \n"), "X: the value is blank"),
 		"blank file":       fails(file(" \n"), "X_FILE: the file is blank"),
 		"blank path":       fails(map[string]string{"X_FILE": " "}, "X_FILE: the path is blank"),
+		"UTF-8 mark":       fails(file("\ufeffs\n"), "X_FILE: the file"+mark),
+		"UTF-16LE mark":    fails(file("\xff\xfes\x00\r\x00\n\x00"), "X_FILE: the file"+mark),
+		"UTF-16BE mark":    fails(file("\xfe\xff\x00s"), "X_FILE: the file"+mark),
+		"mark in value":    fails(inline("\ufeffs"), "X: the value"+mark),
+		"mark after space": fails(inline(" \ufeffs"), "X: the value"+mark),
+		"mark inside":      {vars: file("s\ufeff"), plain: "s\ufeff", header: "s\ufeff"},
 		"both":             fails(map[string]string{"X": " ", "X_FILE": "nowhere"}, "X: set together with X_FILE, want only one of them"),
 		"largest file":     {vars: file(strings.Repeat("s", limit)), plain: strings.Repeat("s", limit), header: strings.Repeat("s", limit)},
 		"parent in path":   fails(map[string]string{"X_FILE": parent}, `X_FILE: the path holds a ".." element`),
@@ -280,6 +287,7 @@ func TestErrorsNeverHoldInput(t *testing.T) {
 		"Secret NUL":       {map[string]string{"X_FILE": canary + "\x00"}, secret, ""},
 		"Secret directory": {directory, secret, ""},
 		"Secret large":     {map[string]string{"X_FILE": writeFile(t, strings.Repeat(canary, 1<<17))}, secret, ""},
+		"Secret mark":      {map[string]string{"X": "\ufeff" + canary}, secret, ""},
 		"Token inline":     {map[string]string{"X": canary + "\x01x"}, token, ""},
 		"Token file":       {map[string]string{"X_FILE": writeFile(t, canary+"\x01x")}, token, ""},
 	}
