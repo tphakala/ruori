@@ -88,7 +88,8 @@ func (*MarshalError) Is(target error) bool { return target == ErrMarshal }
 //
 // policy.AddTool applies Inspectable to the error of every typed tool handler,
 // and to the error such a handler recorded on an error result it returns.
-// [Fence.Middleware] applies it to every error it reads or records. A typed tool
+// [Fence.Middleware] applies it to every error it reads or records, and
+// [Fence.JSON] reads an error value the same way. A typed tool
 // handler added with mcp.AddTool outside the registrar should return
 // Inspectable(err) as its error: go-sdk reads the error text in SetError
 // (go-sdk v1.9.1 mcp/server.go:455, mcp/protocol.go:409-412), before any

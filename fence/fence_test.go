@@ -625,12 +625,25 @@ func TestErrorValueIsEncodedAsText(t *testing.T) {
 	}
 	decodeBody(t, checkFence(t, out), "boom")
 
-	// An error that implements json.Marshaler keeps its own encoding.
-	out, err = f.JSON(jsonError{})
-	if err != nil {
-		t.Fatalf("JSON error: %v", err)
+	// An error that implements json.Marshaler keeps its own encoding, whatever it
+	// holds.
+	for _, v := range []error{jsonError{}, jsonError{cause: (*nilTrapError)(nil)}} {
+		out, err = f.JSON(v)
+		if err != nil {
+			t.Fatalf("JSON error: %v", err)
+		}
+		decodeBody(t, checkFence(t, out), map[string]any{"code": float64(7)})
 	}
-	decodeBody(t, checkFence(t, out), map[string]any{"code": float64(7)})
+
+	// An Unwrap method that panics must not take the server down. The text is
+	// read as if there were nothing to unwrap.
+	for _, v := range []error{unwrapPanicError{}, fmt.Errorf("safe text%w", unwrapPanicError{hidden: true})} {
+		out, err = f.JSON(v)
+		if err != nil {
+			t.Fatalf("JSON error: %v", err)
+		}
+		decodeBody(t, checkFence(t, out), "safe text")
+	}
 
 	// A typed nil error pointer is encoded as null: its Error method reads a
 	// field, so calling it would panic.
@@ -639,6 +652,30 @@ func TestErrorValueIsEncodedAsText(t *testing.T) {
 		t.Fatalf("JSON error: %v", err)
 	}
 	decodeBody(t, checkFence(t, out), nil)
+}
+
+// TestJSONReadsAnErrorAsInspectable checks that an error value that holds a nil
+// pointer is encoded as the text Inspectable gives it, or refused when that is
+// a *MarshalError. A nil *nilTrapError panics when one of its methods is called,
+// and a wrapper above a nil pointer holds text that must not be read.
+func TestJSONReadsAnErrorAsInspectable(t *testing.T) {
+	f := fence.MustNew("svc", "")
+	for _, tt := range inspectableCases() {
+		if tt.same || (tt.marshal && !tt.cause) {
+			continue // no nil pointer, or only one: see TestErrorValueIsEncodedAsText
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := f.JSON(tt.err)
+			if tt.marshal {
+				checkMarshalError(t, err, strings.TrimPrefix(tt.text, "fence: cannot marshal "), false)
+				return
+			}
+			if err != nil {
+				t.Fatalf("JSON error: %v", err)
+			}
+			decodeBody(t, checkFence(t, out), tt.text)
+		})
+	}
 }
 
 // fieldError is an error whose Error method dereferences its receiver.
@@ -655,10 +692,25 @@ type panicError struct{ payload string }
 
 func (e panicError) Error() string { panic(e.payload) }
 
+// unwrapPanicError is an error whose Unwrap method panics, as one promoted from
+// an embedded nil pointer would.
+type unwrapPanicError struct{ hidden bool }
+
+func (e unwrapPanicError) Error() string {
+	if e.hidden {
+		return ""
+	}
+	return "safe text"
+}
+
+func (unwrapPanicError) Unwrap() error { panic("unwrapPanicError: Unwrap was called") }
+
 // jsonError is an error that marshals itself.
-type jsonError struct{}
+type jsonError struct{ cause error }
 
 func (jsonError) Error() string { return "jsonError" }
+
+func (e jsonError) Unwrap() error { return e.cause }
 
 func (jsonError) MarshalJSON() ([]byte, error) { return []byte(`{"code":7}`), nil }
 

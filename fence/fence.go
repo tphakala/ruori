@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,13 +159,14 @@ func noteProblem(note string) string {
 
 // JSON returns v marshaled with json.Marshal (compact) inside the fence. A
 // top-level error value that does not implement json.Marshaler is encoded as
-// its Error text, because json.Marshal would give {}. The body is then escaped
-// (see the package documentation) and, when longer than the fence's limit,
-// replaced by a truncation marker (see [Fence.WithMaxBytes]); to keep a list or
-// a long string whole, cut it to a byte budget first with [Fit] or
-// [FitString]. A failure, including an error value whose Error method panics,
-// is returned as a [*MarshalError], whose text never includes the value. JSON
-// panics on a nil or zero-value Fence.
+// its Error text, because json.Marshal would give {}; one that holds a nil
+// pointer is read as [Inspectable] gives it, and a nil pointer is null. The body
+// is then escaped (see the package documentation) and, when longer than the
+// fence's limit, replaced by a truncation marker (see [Fence.WithMaxBytes]); to
+// keep a list or a long string whole, cut it to a byte budget first with [Fit]
+// or [FitString]. A failure, including an error value no part of which can be
+// read, is returned as a [*MarshalError], whose text never includes the value.
+// JSON panics on a nil or zero-value Fence.
 func (f *Fence) JSON(v any) (string, error) {
 	f.mustInit()
 	b, err := marshalBody(v)
@@ -182,9 +184,9 @@ func (f *Fence) JSON(v any) (string, error) {
 // output and the fitting functions count its result; it will make this a method
 // of the Fence that owns the transform.
 func marshalBody(v any) ([]byte, error) {
-	data, ok := errorText(v)
-	if !ok {
-		return nil, &MarshalError{Type: fmt.Sprintf("%T", v), err: errErrorPanicked}
+	data, err := errorText(v)
+	if err != nil {
+		return nil, err
 	}
 	b, err := json.Marshal(data)
 	if err != nil {
@@ -193,22 +195,38 @@ func marshalBody(v any) ([]byte, error) {
 	return escape.JSON(b), nil
 }
 
-// errorText returns the Error text of a top-level error value that has no JSON
-// encoding of its own, and v otherwise. A nil pointer is left to json.Marshal
-// (null) because its Error method may dereference it. ok is false when the
-// Error method panicked.
-func errorText(v any) (data any, ok bool) {
+// errorText returns the text of a top-level error value that has no JSON
+// encoding of its own, and v otherwise. An error that holds a nil pointer is read
+// as [Inspectable] gives it, when its tree can be walked (see tryReplacement). A
+// nil pointer itself is left to json.Marshal (null) because its Error method may
+// dereference it. err is a [*MarshalError] when no part of the value can be read.
+func errorText(v any) (data any, err error) {
 	e, isErr := v.(error)
-	if !isErr {
-		return v, true
+	if !isErr || isNilPointer(v) {
+		return v, nil
 	}
 	if _, isMarshaler := v.(json.Marshaler); isMarshaler {
-		return v, true
+		return v, nil
 	}
-	if isNilPointer(v) {
-		return v, true
+	if r := tryReplacement(e); r != nil {
+		if reflect.TypeOf(r) == reflect.TypeFor[*MarshalError]() {
+			return nil, r
+		}
+		e = r
 	}
-	return errorString(e)
+	text, ok := errorString(e)
+	if !ok {
+		return nil, &MarshalError{Type: fmt.Sprintf("%T", v), err: errErrorPanicked}
+	}
+	return text, nil
+}
+
+// tryReplacement is [replacement], or nil when an Unwrap method panics, as one
+// promoted from an embedded nil pointer does. The text of e is then read as it
+// is, under the recover of [errorString].
+func tryReplacement(e error) (r error) {
+	defer func() { _ = recover() }()
+	return replacement(e)
 }
 
 // errorString returns e.Error(). ok is false, and the text empty, when the

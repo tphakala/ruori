@@ -254,6 +254,9 @@ func checkFitString(tb testing.TB, f *fence.Fence, limit, budget int, s string) 
 		if got != roundTrip(tb, s) {
 			tb.Fatalf("body decodes to %q, want the whole string %q", got, s)
 		}
+		if seen := c.seen[s]; seen != 0 {
+			tb.Fatalf("build saw cutBytes %d for the whole string, FitString returned 0", seen)
+		}
 		return
 	}
 	b := len(s) - cutBytes
