@@ -79,12 +79,15 @@ func addRead[In, Out any](r *policy.Registrar, name string, h mcp.ToolHandlerFor
 	policy.AddTool(r, policy.Read, fixtureTool(name, policy.AnnotateRead(name)), h)
 }
 
-// fail returns a handler that fails with err.
-func fail(err error) mcp.ToolHandlerFor[struct{}, any] {
-	return func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+// failAs returns a handler with input In that fails with err.
+func failAs[In any](err error) mcp.ToolHandlerFor[In, any] {
+	return func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, any, error) {
 		return nil, nil, err
 	}
 }
+
+// fail returns a handler that fails with err.
+func fail(err error) mcp.ToolHandlerFor[struct{}, any] { return failAs[struct{}](err) }
 
 // finishedRead returns a finished registrar at AccessRead after add has
 // registered tools on it.
@@ -553,18 +556,13 @@ func passContext(ctxFor func(context.Context) context.Context) policy.CallHook {
 // failingHandlers returns one handler for each way a handler can fail, and one
 // that succeeds under the name "succeeds".
 func failingHandlers() map[string]mcp.ToolHandlerFor[nameInput, any] {
-	returning := func(err error) mcp.ToolHandlerFor[nameInput, any] {
-		return func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
-			return nil, nil, err
-		}
-	}
 	var nilWire *jsonrpc.Error
 	return map[string]mcp.ToolHandlerFor[nameInput, any]{
-		"plain_error": returning(errors.New(forged)),
+		"plain_error": failAs[nameInput](errors.New(forged)),
 		// The text the SDK writes for a refused argument starts like this.
-		"imitates_the_sdk":   returning(errors.New(`validating "arguments": ` + forged)),
-		"protocol_error":     returning(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "bare protocol error"}),
-		"nil_protocol_error": returning(nilWire),
+		"imitates_the_sdk":   failAs[nameInput](errors.New(`validating "arguments": ` + forged)),
+		"protocol_error":     failAs[nameInput](&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "bare protocol error"}),
+		"nil_protocol_error": failAs[nameInput](nilWire),
 		"built_result": func(context.Context, *mcp.CallToolRequest, nameInput) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{IsError: true}, nil, nil
 		},

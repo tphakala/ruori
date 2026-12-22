@@ -170,8 +170,9 @@ func runHooks(ctx context.Context, hooks []CallHook, exposed map[string]Class, i
 // guard returns a handler that passes a request on only when it is a call to
 // the tool info names. A request for another name, exposed or not, and a nil
 // request, are errors, so no later hook and no tool sees a call that info does
-// not describe. A nil result without an error from next, which a later hook can
-// return, becomes an empty result, so a hook never gets neither.
+// not describe. A nil result without an error from next, which a later hook or
+// middleware below the hooks can return, becomes an empty result, so a hook
+// never gets neither.
 func guard(exposed map[string]Class, info CallInfo, next mcp.ToolHandler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if err := checkCall(exposed, req); err != nil {
@@ -190,23 +191,19 @@ func guard(exposed map[string]Class, info CallInfo, next mcp.ToolHandler) mcp.To
 
 // innermost returns the handler at the end of the hook chain: the rest of the
 // server's middleware and the tool. A result of another type is an error, so
-// a hook never sees one, and a nil result without an error becomes an empty
-// result. go-sdk replaces the nil result of a tool that returns no error
-// with an empty one (go-sdk v1.9.1 mcp/server.go:1076-1078), but middleware
-// between the hooks and the tool can still return nil.
+// a hook never sees one. It can return neither a result nor an error, which the
+// guard in front of it turns into an empty result: go-sdk replaces the nil
+// result of a tool that returns no error with an empty one (go-sdk v1.9.1
+// mcp/server.go:1076-1078), but middleware between the hooks and the tool can
+// still return nil.
 func innermost(next mcp.MethodHandler) mcp.ToolHandler {
 	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		res, err := next(ctx, methodCallTool, req)
 		ctr, ok := res.(*mcp.CallToolResult)
-		switch {
-		case err != nil:
-			return ctr, err
-		case ok && ctr != nil:
-			return ctr, nil
-		case res == nil || ok:
-			return emptyResult(), nil
+		if err == nil && res != nil && !ok {
+			return nil, fmt.Errorf("policy: call hooks: unexpected %T result for %s", res, methodCallTool)
 		}
-		return nil, fmt.Errorf("policy: call hooks: unexpected %T result for %s", res, methodCallTool)
+		return ctr, err
 	}
 }
 

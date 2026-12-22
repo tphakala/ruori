@@ -191,7 +191,7 @@ func Check(c Class, a *mcp.ToolAnnotations) error {
 	if a == nil {
 		return fmt.Errorf("policy: class %s: annotations are nil", c.Name())
 	}
-	destructive := a.DestructiveHint != nil && *a.DestructiveHint
+	destructive := isSet(a.DestructiveHint, true)
 	switch c.Base() {
 	case Read:
 		if !a.ReadOnlyHint {

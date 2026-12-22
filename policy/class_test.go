@@ -88,7 +88,7 @@ func TestCheckRequiredHints(t *testing.T) {
 		wantErr string // empty means the check passes
 	}{
 		{"non-destructive", policy.Write, needs(policy.NonDestructive), &mcp.ToolAnnotations{DestructiveHint: new(false)}, ""},
-		{"non-destructive, true", policy.Write, needs(policy.NonDestructive), &mcp.ToolAnnotations{DestructiveHint: new(true)}, "DestructiveHint false"},
+		{"non-destructive, true", policy.Write, needs(policy.NonDestructive), &mcp.ToolAnnotations{DestructiveHint: new(true)}, "policy: class local_file needs DestructiveHint false"},
 		{"non-destructive, unset", policy.Write, needs(policy.NonDestructive), &mcp.ToolAnnotations{}, "DestructiveHint false"},
 		{"destructive", policy.Write, needs(policy.Destructive), &mcp.ToolAnnotations{DestructiveHint: new(true)}, ""},
 		{"destructive, false", policy.Write, needs(policy.Destructive), &mcp.ToolAnnotations{DestructiveHint: new(false)}, "DestructiveHint true"},
@@ -130,11 +130,6 @@ func TestCheckRequiredHints(t *testing.T) {
 				t.Errorf("Check = %q, want it to contain %q", err, tc.wantErr)
 			}
 		})
-	}
-
-	err := policy.Check(policy.Custom("local_file", policy.Write, policy.NonDestructive), policy.AnnotateUpdate("t"))
-	if want := "policy: class local_file needs DestructiveHint false"; err == nil || err.Error() != want {
-		t.Errorf("Check = %v, want %q", err, want)
 	}
 }
 
