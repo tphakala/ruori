@@ -40,7 +40,7 @@ Not shared: tool definitions, domain-specific object scopes (spaces, zones, host
 
 - v0.1.0: `policy`, `fence`, `mcptest`.
 - v0.2.0: `policy` call hooks and two more annotation presets; `fence.RefuseWith`, `Fit`, `FitString` and `Inspectable`; `mcptest.AssertGolden` and a schema walk over every subschema keyword; go-sdk v1.9.1 required.
-- v0.3.0: `serve`, `envconfig`; `policy` gains opt-in per-class confirmation for exposed destructive tools (MCP elicitation; a client that cannot show the question is refused).
+- v0.3.0: `serve`, `envconfig`; `policy` gains opt-in per-class confirmation for exposed destructive tools (MCP elicitation; a client that cannot show the question is refused), `HandlerError`, and annotation hints that a custom class can require; `fence.FitCount`.
 - v0.4.0: `redact`, `doctor`; `fence` gains an additive transform method (`WithTransform` or similar), so `redact` plugs into the fence without an API break.
 - v0.5.0: `httpretry`.
 
