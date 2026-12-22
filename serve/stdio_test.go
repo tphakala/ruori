@@ -1,0 +1,265 @@
+package serve
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// slowResult takes a second to marshal, which the SDK does after the handler has
+// returned and before it writes the answer.
+type slowResult struct{}
+
+func (slowResult) MarshalJSON() ([]byte, error) {
+	time.Sleep(time.Second)
+	return []byte(`{"n":1}`), nil
+}
+
+// startSession serves s in memory and connects a client to it.
+func startSession(tb testing.TB, s *mcp.Server, opts *StdioOptions, version string) (*runner, *mcp.ClientSession) {
+	tb.Helper()
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	r := start(tb, func(ctx context.Context) error { return session(ctx, s, serverSide, opts) })
+	c := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "v0"}, &mcp.ClientOptions{
+		// With protocol 2026-07-28 this handler makes the client send
+		// subscriptions/listen, a call that stays open.
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {},
+		ElicitationHandler: func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			time.Sleep(time.Second)
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		},
+	})
+	cs, err := c.Connect(tb.Context(), clientSide, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if got := cs.InitializeResult().ProtocolVersion; got != version {
+		tb.Fatalf("protocol version = %s, want %s", got, version)
+	}
+	tb.Cleanup(func() { _ = cs.Close() })
+	return r, cs
+}
+
+func TestStdioDrain(t *testing.T) {
+	tests := []struct {
+		version string
+		elicit  bool // the tool asks the client, which only the older protocol can
+		want    time.Duration
+	}{
+		{"2025-11-25", true, 3 * time.Second},
+		{"2026-07-28", false, 2 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := mcp.NewServer(&mcp.Implementation{Name: "server", Version: "v0"}, nil)
+				addTool(s, "slow", func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					time.Sleep(time.Second)
+					if tt.elicit {
+						if _, err := r.Session.Elicit(ctx, &mcp.ElicitParams{Message: "sure?"}); err != nil {
+							return nil, err
+						}
+					}
+					return &mcp.CallToolResult{StructuredContent: slowResult{}}, nil
+				})
+				logger, log := newLog()
+				r, cs := startSession(t, s, &StdioOptions{Logger: logger}, tt.version)
+				answered := make(chan error, 1)
+				go func() {
+					res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "slow"})
+					if err == nil {
+						err = res.GetError()
+					}
+					answered <- err
+				}()
+				synctest.Wait()
+
+				begin := time.Now()
+				r.stop()
+				if err := <-answered; err != nil {
+					t.Errorf("the call that ran at the stop failed: %v", err)
+				}
+				if err := r.wait(t); err != nil {
+					t.Errorf("the runner returned %v, want nil", err)
+				}
+				if got := time.Since(begin); got != tt.want {
+					t.Errorf("the runner returned after %v, want %v", got, tt.want)
+				}
+				if log.warnings() != 0 {
+					t.Errorf("unexpected warnings:\n%s", log)
+				}
+			})
+		})
+	}
+}
+
+func TestStdioIdle(t *testing.T) {
+	for _, version := range []string{"2025-11-25", "2026-07-28"} {
+		t.Run(version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := startSession(t, newWaiter().Server, nil, version)
+				synctest.Wait()
+				begin := time.Now()
+				r.stop()
+				if err := r.wait(t); err != nil {
+					t.Errorf("the runner returned %v, want nil", err)
+				}
+				if got := time.Since(begin); got != 0 {
+					t.Errorf("an idle session took %v to stop", got)
+				}
+			})
+		})
+	}
+}
+
+func TestStdioDrainTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 3 * time.Second
+		w := newWaiter()
+		defer w.release()
+		late := 0
+		addTool(w.Server, "late", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			late++
+			return &mcp.CallToolResult{}, nil
+		})
+		logger, log := newLog()
+		r, cs := startSession(t, w.Server, &StdioOptions{DrainTimeout: timeout, Logger: logger}, "2025-11-25")
+		call(t.Context(), w, cs)
+
+		begin := time.Now()
+		r.stop()
+		synctest.Wait()
+		if _, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "late"}); err == nil || !strings.Contains(err.Error(), "shutting down") {
+			t.Errorf("a call after the stop returned %v, want a shutting down error", err)
+		}
+		if err := r.wait(t); err != nil {
+			t.Errorf("the runner returned %v, want nil", err)
+		}
+		if got := time.Since(begin); got != timeout {
+			t.Errorf("the runner returned after %v, want %v", got, timeout)
+		}
+		if log.warnings() != 1 {
+			t.Errorf("want one warning, got:\n%s", log)
+		}
+		if late != 0 {
+			t.Error("the handler of a call sent after the stop ran")
+		}
+	})
+}
+
+func TestStdioClientLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := mcp.NewServer(&mcp.Implementation{Name: "server", Version: "v0"}, nil)
+		addTool(s, "obedient", func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		// Raw messages, because Close of a go-sdk client waits for its own calls.
+		client, server := net.Pipe()
+		r := start(t, func(ctx context.Context) error {
+			return session(ctx, s, &mcp.IOTransport{Reader: server, Writer: server}, nil)
+		})
+		go func() { _, _ = io.Copy(io.Discard, client) }()
+		for _, line := range []string{
+			initialize,
+			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"obedient"}}`,
+		} {
+			if _, err := io.WriteString(client, line+"\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+		r.stop()
+		synctest.Sleep(time.Second)
+		if isClosed(r.ended) {
+			t.Error("the runner returned while the call ran")
+		}
+		begin := time.Now()
+		_ = client.Close()
+		if err := r.wait(t); err != nil || time.Since(begin) != 0 {
+			t.Errorf("the runner returned %v, %v after the client left; want nil at once", err, time.Since(begin))
+		}
+	})
+}
+
+// brokenTransport fails to connect with dial, or else connects and fails to read
+// with read.
+type brokenTransport struct{ dial, read error }
+
+func (b brokenTransport) Connect(context.Context) (mcp.Connection, error) { return b, b.dial }
+
+func (b brokenTransport) Read(context.Context) (jsonrpc.Message, error) { return nil, b.read }
+
+func (brokenTransport) Write(context.Context, jsonrpc.Message) error { return nil }
+
+func (brokenTransport) Close() error { return nil }
+
+func (brokenTransport) SessionID() string { return "" }
+
+func TestStdioFails(t *testing.T) {
+	broken := errors.New("broken")
+	for name, transport := range map[string]brokenTransport{"connect": {dial: broken}, "read": {read: broken}} {
+		t.Run(name, func(t *testing.T) {
+			if err := session(t.Context(), newWaiter().Server, transport, nil); !errors.Is(err, broken) {
+				t.Errorf("session returned %v, want the error of the transport", err)
+			}
+		})
+	}
+}
+
+// TestStdio replaces os.Stdin and os.Stdout, so it cannot run in parallel.
+func TestStdio(t *testing.T) {
+	in, client := pipe(t)
+	answers, out := pipe(t)
+	stdin, stdout := os.Stdin, os.Stdout
+	defer func() { os.Stdin, os.Stdout = stdin, stdout }()
+	os.Stdin, os.Stdout = in, out
+
+	r := start(t, func(ctx context.Context) error { return Stdio(ctx, newWaiter().Server, nil) })
+	if _, err := client.WriteString(initialize + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(answers).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, `{"jsonrpc":"2.0","id":1,"result":`) {
+		t.Fatalf("the first line on stdout is %q, %v; want the answer to initialize", line, err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.wait(t); err != nil {
+		t.Errorf("the runner returned %v after the client closed stdin, want nil", err)
+	}
+}
+
+func TestStdioNilServer(t *testing.T) {
+	if err := Stdio(t.Context(), nil, nil); err == nil {
+		t.Error("a nil server is not an error")
+	}
+}
+
+// initialize is the first message of a session.
+const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"client","version":"v0"}}}`
+
+func pipe(tb testing.TB) (r, w *os.File) {
+	tb.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	return r, w
+}
