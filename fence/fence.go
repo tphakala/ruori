@@ -39,15 +39,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/internal/escape"
 )
 
 const (
@@ -62,9 +62,6 @@ const (
 	// before its prefix.
 	minMaxBytes = 1024
 
-	maxBMP = 0xFFFF
-	del    = 0x7f
-
 	shortEscapeLen = 2             // a backslash and one character
 	escapeLen      = 6             // \uXXXX
 	pairLen        = 2 * escapeLen // \uD8XX\uDCXX
@@ -77,29 +74,6 @@ const (
 // errErrorPanicked is the cause of a [*MarshalError] for an error value whose
 // Error method panicked. It is for server-side logs only.
 var errErrorPanicked = errors.New("fence: Error method panicked")
-
-// escapedRanges holds the inclusive rune ranges the fence escapes beyond the
-// categories unicode.Cc, Cf, Zl and Zp (which cover DEL, the C1 controls
-// including NEL, bidi controls, zero-width characters and the tag characters):
-// the variation selectors, and a closed list of angle-bracket lookalikes. The
-// guillemets U+00AB and U+00BB stay raw because they are ordinary quotation
-// marks.
-var escapedRanges = [][2]rune{
-	{0x02C2, 0x02C3},
-	{0x1433, 0x1433},
-	{0x1438, 0x1438},
-	{0x2039, 0x203A},
-	{0x2329, 0x232A},
-	{0x276C, 0x2771},
-	{0x27E8, 0x27EB},
-	{0x29FC, 0x29FD},
-	{0x3008, 0x300B},
-	{0xFE00, 0xFE0F},
-	{0xFE64, 0xFE65},
-	{0xFF1C, 0xFF1C},
-	{0xFF1E, 0xFF1E},
-	{0xE0100, 0xE01EF},
-}
 
 // Fence wraps data for one source. Create it with [New] or [MustNew]; its
 // methods panic on a nil or zero-value Fence. A Fence is immutable, so it is
@@ -216,7 +190,7 @@ func marshalBody(v any) ([]byte, error) {
 	if err != nil {
 		return nil, &MarshalError{Type: fmt.Sprintf("%T", v), err: err}
 	}
-	return escapeBody(b), nil
+	return escape.JSON(b), nil
 }
 
 // errorText returns the Error text of a top-level error value that has no JSON
@@ -348,55 +322,6 @@ func (f *Fence) frameLen(bodyLen int) int {
 	return len(f.note) + len(f.open) + bodyLen + len(closeTag) + frameNewlines
 }
 
-// mustEscape reports whether the fence writes r as a \u escape.
-func mustEscape(r rune) bool {
-	if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
-		return true
-	}
-	return slices.ContainsFunc(escapedRanges, func(rg [2]rune) bool { return r >= rg[0] && r <= rg[1] })
-}
-
-// escapeBody rewrites the runes of b for which mustEscape holds as lowercase
-// \uXXXX escapes (a surrogate pair above U+FFFF), and every invalid UTF-8
-// byte as \ufffd. json.Marshal escapes the ASCII controls other than DEL,
-// U+2028 and U+2029 itself and leaves the rest raw, and it passes on the
-// invalid bytes of a json.RawMessage or MarshalJSON result unchecked.
-// The JSON structure is ASCII, so each such rune or byte is inside a string and
-// the result is the same JSON value.
-func escapeBody(b []byte) []byte {
-	i := 0
-	for i < len(b) && b[i] < utf8.RuneSelf && b[i] != del {
-		i++
-	}
-	if i == len(b) {
-		return b
-	}
-	out := make([]byte, 0, len(b))
-	out = append(out, b[:i]...)
-	for i < len(b) {
-		r, size := utf8.DecodeRune(b[i:])
-		switch {
-		case r == utf8.RuneError && size == 1:
-			out = appendEscape(out, utf8.RuneError)
-		case mustEscape(r):
-			out = appendEscape(out, r)
-		default:
-			out = append(out, b[i:i+size]...)
-		}
-		i += size
-	}
-	return out
-}
-
-// appendEscape appends r as one \uXXXX escape, or two for a rune above U+FFFF.
-func appendEscape(dst []byte, r rune) []byte {
-	if r <= maxBMP {
-		return fmt.Appendf(dst, `\u%04x`, r)
-	}
-	hi, lo := utf16.EncodeRune(r)
-	return fmt.Appendf(dst, `\u%04x\u%04x`, hi, lo)
-}
-
 // truncation is the body that replaces one over the limit.
 type truncation struct {
 	Truncated  bool   `json:"truncated"`
@@ -405,7 +330,7 @@ type truncation struct {
 }
 
 // limit returns body when it fits in the fence's limit, and a truncation
-// marker for it otherwise. body must be the output of escapeBody.
+// marker for it otherwise. body must be the output of [escape.JSON].
 func (f *Fence) limit(body []byte) []byte {
 	if f.maxBytes == 0 || len(body) <= f.maxBytes {
 		return body
@@ -425,7 +350,7 @@ func marker(body []byte, cut int) []byte {
 		// json.Marshal does not fail on a bool, an int and a string.
 		panic("fence: cannot marshal a truncation marker")
 	}
-	return escapeBody(b)
+	return escape.JSON(b)
 }
 
 // cutPoints returns the offsets in body, in ascending order and no greater than
