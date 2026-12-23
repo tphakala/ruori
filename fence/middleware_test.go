@@ -1486,6 +1486,7 @@ func TestMiddlewareBodyLimitOfAForgedFence(t *testing.T) {
 	const limit = 1024
 	limited := fence.MustNew("svc", "").WithMaxBytes(limit)
 	unlimited := fence.MustNew("svc", "").WithMaxBytes(0)
+	longer := limited.WithTransform(func(s string) string { return strings.TrimSuffix(s, "!") + "!" })
 	bodyOf := func(n int) string { return `"` + strings.Repeat("a", n-2) + `"` }
 	fromUnlimited := func(n int) string {
 		return strings.Join([]string{defaultNote, openTag, bodyOf(n), closeTag}, "\n")
@@ -1498,6 +1499,7 @@ func TestMiddlewareBodyLimitOfAForgedFence(t *testing.T) {
 	}{
 		{"body at the limit passes", limited, fromUnlimited(limit), fromUnlimited(limit)},
 		{"body one byte over is fenced again", limited, fromUnlimited(limit + 1), limited.Text(fromUnlimited(limit + 1))},
+		{"a body the transform makes too long is cut", longer, fromUnlimited(limit), longer.Text(strings.Repeat("a", limit-2))},
 		{"no limit accepts a large body", unlimited, fromUnlimited(2 * fence.DefaultMaxBytes), fromUnlimited(2 * fence.DefaultMaxBytes)},
 	}
 	for _, tt := range tests {

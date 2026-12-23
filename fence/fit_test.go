@@ -114,7 +114,7 @@ func TestFit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			text, omitted, err := fence.Fit(tt.f, tt.budget, tt.items, tt.build)
+			text, omitted, err := tt.f.Fit(tt.budget, tt.items, tt.build)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) || text != "" || omitted != 0 {
 					t.Fatalf("Fit = %q, %d, %v; want no text and an error matching %v", text, omitted, err, tt.wantErr)
@@ -157,7 +157,7 @@ func TestFitWholeListIsOneBuild(t *testing.T) {
 	items := hostItems(40)
 	calls := 0
 	build := func(prefix []string) any { calls++; return plainPage(prefix) }
-	if _, omitted, err := fence.Fit(f, sizeOf(plainPage, items), items, build); err != nil || omitted != 0 {
+	if _, omitted, err := f.Fit(sizeOf(plainPage, items), items, build); err != nil || omitted != 0 {
 		t.Fatalf("Fit = %d, %v", omitted, err)
 	}
 	if calls != 1 {
@@ -173,7 +173,7 @@ func TestFitKeepsCallerItems(t *testing.T) {
 	// the prefix has no spare capacity.
 	build := func(prefix []string) any { return append(prefix, "X") }
 	budget := sizeOf(func(p []string) any { return append(p, "X") }, items[:2:2])
-	if _, omitted, err := fence.Fit(f, budget, items, build); err != nil || omitted != 3 {
+	if _, omitted, err := f.Fit(budget, items, build); err != nil || omitted != 3 {
 		t.Fatalf("Fit = %d, %v, want 3 omitted", omitted, err)
 	}
 	if strings.Join(items, "") != strings.Join(want, "") {
@@ -187,7 +187,7 @@ func TestFitBuildCalls(t *testing.T) {
 	calls := 0
 	build := func(prefix []string) any { calls++; return plainPage(prefix) }
 	budget := sizeOf(plainPage, items[:500])
-	_, omitted, err := fence.Fit(f, budget, items, build)
+	_, omitted, err := f.Fit(budget, items, build)
 	if err != nil || omitted != 500 {
 		t.Fatalf("Fit = %d, %v, want 500 omitted", omitted, err)
 	}
@@ -238,7 +238,7 @@ func (c *fitStringCheck) build(cut string, cutBytes int) any {
 func checkFitString(tb testing.TB, f *fence.Fence, limit, budget int, s string) {
 	tb.Helper()
 	c := &fitStringCheck{seen: map[string]int{}}
-	text, cutBytes, err := fence.FitString(f, budget, s, c.build)
+	text, cutBytes, err := f.FitString(budget, s, c.build)
 	if err != nil {
 		tb.Fatalf("FitString(%q, budget %d) error: %v", s, budget, err)
 	}
@@ -319,7 +319,7 @@ func TestFitString(t *testing.T) {
 
 func TestFitStringWholeStringIsUncut(t *testing.T) {
 	f := fence.MustNew("svc", "")
-	text, cutBytes, err := fence.FitString(f, 1<<20, "short", func(cut string, _ int) any { return cut })
+	text, cutBytes, err := f.FitString(1<<20, "short", func(cut string, _ int) any { return cut })
 	if err != nil || cutBytes != 0 || text != f.Text("short") {
 		t.Fatalf("FitString = %q, %d, %v; want the whole string, uncut", text, cutBytes, err)
 	}
@@ -340,7 +340,7 @@ func TestFitStringOverBudget(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			text, cutBytes, err := fence.FitString(f, tt.budget, tt.s, func(cut string, _ int) any { return cut })
+			text, cutBytes, err := f.FitString(tt.budget, tt.s, func(cut string, _ int) any { return cut })
 			if !errors.Is(err, fence.ErrOverBudget) || text != "" || cutBytes != 0 {
 				t.Fatalf("FitString = %q, %d, %v; want no text and ErrOverBudget", text, cutBytes, err)
 			}
@@ -356,7 +356,7 @@ func TestFitStringBuildCalls(t *testing.T) {
 	s := strings.Repeat("a", 5000)
 	calls := 0
 	build := func(cut string, _ int) any { calls++; return cut }
-	if _, _, err := fence.FitString(f, overhead()+2000, s, build); err != nil {
+	if _, _, err := f.FitString(overhead()+2000, s, build); err != nil {
 		t.Fatalf("FitString error: %v", err)
 	}
 	if maxCalls := 1 + bits.Len(uint(len(s))); calls > maxCalls {
@@ -372,7 +372,7 @@ func TestFitStringMarshalFailurePartWay(t *testing.T) {
 		}
 		return cut
 	}
-	text, cutBytes, err := fence.FitString(f, overhead()+10, strings.Repeat("a", 100), build)
+	text, cutBytes, err := f.FitString(overhead()+10, strings.Repeat("a", 100), build)
 	if !errors.Is(err, fence.ErrMarshal) || text != "" || cutBytes != 0 {
 		t.Fatalf("FitString = %q, %d, %v; want no text and a marshal error", text, cutBytes, err)
 	}
@@ -409,11 +409,11 @@ func TestOverBudgetCarriesNumbers(t *testing.T) {
 	oneItem := len(mustJSON(unlimited, bigWhenEmpty(hosts[:1])))
 	oneBody := len(strings.Split(mustJSON(unlimited, padded(hosts[:1])), "\n")[2])
 
-	_, _, fitErr := fence.Fit(def, overhead(), hosts, bigWhenEmpty)
+	_, _, fitErr := def.Fit(overhead(), hosts, bigWhenEmpty)
 	// "abcd" is 6 body bytes whole, "a\u2026" is 6, "ab\u2026" is 7 and the marker with its
 	// padding is 15.
-	_, _, stringErr := fence.FitString(def, overhead()+4, "abcd", cutString)
-	_, _, limitErr := fence.Fit(limited, 1<<20, hosts, padded)
+	_, _, stringErr := def.FitString(overhead()+4, "abcd", cutString)
+	_, _, limitErr := limited.Fit(1<<20, hosts, padded)
 	tests := []struct {
 		name string
 		got  error

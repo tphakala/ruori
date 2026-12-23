@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `fence`: `Fence.WithTransform` returns a copy of a fence that passes every string of a body through a function, object names included, for example to redact secrets. It covers results, error text and the detail of `RefuseWith`, `Fit`, `FitString` and `FitCount` count its result, and `FitString` applies it before it cuts. The escaping runs after it, so what the function returns cannot break the fence. In an error result the middleware also applies it to the body of a block that is a fence already.
+
+### Changed
+
+- `fence`: `Fit` and `FitString` are methods of `Fence`: write `f.Fit(budget, items, build)` for `fence.Fit(f, budget, items, build)`, and the same for `FitString`. The functions are gone.
+- `fence`, `policy`: the fence, and the question of `Policy.Confirm`, also write these as `\u` escapes: letters that draw as nothing (such as U+3164 and U+115F), the other runes with the Unicode property Other_Default_Ignorable_Code_Point, the Mongolian variation selectors and the blank braille pattern U+2800. The JSON decodes to the same text. A block with one of them raw in its body no longer counts as a fence, so the middleware fences it again in an error result.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

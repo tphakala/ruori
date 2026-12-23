@@ -225,7 +225,7 @@ wipe ("Wipe a disk") will run with these 3 arguments if you agree:
 
 Here the client sent `"scope": {}`, and the tool's schema has a default for `all` in it. The note marks an argument with a name in it, at any depth, that the schema does not have. The gate looks for names in `properties`, `items` and `additionalProperties`. Under a schema with a keyword that can name some elsewhere, such as `oneOf` or `$ref`, it gives no note. The SDK refuses such an argument when the schema sets `additionalProperties` to false, as the one it derives from a struct type does. The arguments with the note come last, and otherwise the short lines come first. Of two equal names in an object the last one counts, as it does for the SDK.
 
-Names and values are compact JSON, escaped by the rule of the fence's body. So a value stays on its line, zero-width characters and direction controls show, and `<` is `\u003c`, which keeps a value from starting an HTML comment that hides the lines after it. Nothing is cut, because a yes would then count for something the user was not shown. A question over 16 KiB is not asked, and the call is refused.
+Names and values are compact JSON, escaped by the rule of the fence's body. So a value stays on its line, zero-width characters, direction controls and letters that draw as nothing show, and `<` is `\u003c`, which keeps a value from starting an HTML comment that hides the lines after it. Nothing is cut, because a yes would then count for something the user was not shown. A question over 16 KiB is not asked, and the call is refused.
 
 The gate works on the JSON of the call and never reads the handler's input, so no code of the tool runs for it. The SDK does not hand out the arguments with the defaults, so the gate fills them in by the same rule (jsonschema-go v0.4.3 `jsonschema/validate.go:706-803`). A test compares the question with what the SDK gives the handler.
 
@@ -311,7 +311,7 @@ centreon-mcp-go: it defines `operate`, `apply` and `admin` with `policy.Custom` 
 - The open questions belong to one registrar. An answer that reaches another one, in another process or in a server that makes a registrar for each request, gets a new question. So does one that arrives after a restart, after an hour, or after its question was dropped from a full table. In a tool's own rounds the call ends with an error instead. The effect is never a run.
 - The user counts only when the request carries a user ID. Without one, the random key ties an answer to the client that was asked, and one client that leaves many questions open can push out those of the others.
 - The question shows the values of the arguments to the client, a password included, and also what a hook added to them.
-- The escaping covers control, format and direction characters. Letters that look alike, letters that look blank and right-to-left letters stay as they are.
+- The escaping covers control, format and direction characters and the letters that draw as nothing. Letters that look alike, spaces of other widths and right-to-left letters stay as they are.
 - A call whose question would be longer than 16 KiB cannot be confirmed. Below that, the lines above an argument can still push it out of view, so the first line says how many there are.
 - A yes counts for the arguments. What the tool makes of them is up to the tool, in the type of its input too: one that reads the clock while it decodes does so when the tool runs.
 - A confirmed tool that reports it is busy in its first round is asked about again each time the client repeats the call.

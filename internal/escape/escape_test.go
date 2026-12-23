@@ -1,12 +1,14 @@
 package escape_test
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/tphakala/ruori/internal/escape"
 )
 
-// TestEveryEscapedRuneIsEscaped in package fence checks the whole list.
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ name, in, want string }{
@@ -35,13 +37,45 @@ func TestJSON(t *testing.T) {
 
 func TestNeeded(t *testing.T) {
 	t.Parallel()
-	// The ends of a range, and their neighbors outside it.
+	// A rune that only one of the properties has, for each of them, and the ends
+	// of a range with their neighbors outside it.
 	for r, want := range map[rune]bool{
-		0xFDFF: false, 0xFE00: true, 0xFE0F: true, 0xFE10: false,
-		'<': false, '\u00ab': false, '\u0085': true, '\u2028': true,
+		0x0085: true, 0x00AD: true, 0x2028: true, 0x2029: true, 0x3164: true, 0x180B: true,
+		0x276B: false, 0x276C: true, 0x2771: true, 0x2772: false, 0x2800: true,
+		'<': false, 0x00AB: false,
 	} {
 		if got := escape.Needed(r); got != want {
 			t.Errorf("Needed(%U) = %v, want %v", r, got, want)
+		}
+	}
+}
+
+// The runes listed by hand are the angle-bracket lookalikes and U+2800. A rune
+// that goes missing changes their number.
+func TestNeededByHand(t *testing.T) {
+	t.Parallel()
+	const want = 29
+	var got []rune
+	for r := range rune(unicode.MaxRune + 1) {
+		if escape.Needed(r) && !unicode.In(r, unicode.C, unicode.Z, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
+			got = append(got, r)
+		}
+	}
+	if len(got) != want {
+		t.Errorf("%d runes are listed by hand, want %d: %U", len(got), want, got)
+	}
+}
+
+func TestJSONEscapesEveryRuneNeeded(t *testing.T) {
+	t.Parallel()
+	for r := range rune(unicode.MaxRune + 1) {
+		if !escape.Needed(r) || r < ' ' { // json.Marshal has escaped the first 32
+			continue
+		}
+		out := escape.JSON([]byte(`"` + string(r) + `"`))
+		var back string
+		if err := json.Unmarshal(out, &back); err != nil || back != string(r) || strings.ContainsRune(string(out), r) {
+			t.Errorf("JSON writes %U as %q, which decodes to %q, %v", r, out, back, err)
 		}
 	}
 }

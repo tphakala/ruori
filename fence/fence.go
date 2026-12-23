@@ -6,13 +6,15 @@
 // starts as json.Marshal output, which escapes "<", ">", "&" and ASCII control
 // characters; the fence then escapes DEL, Unicode line breaks, format
 // characters (bidi controls, zero-width and tag characters), variation
-// selectors and angle-bracket lookalikes as \uXXXX. The body is one line and
-// the closing tag appears only at its end. A body longer than the fence's limit
+// selectors, letters that draw as nothing and angle-bracket lookalikes as
+// \uXXXX. The body is one line and the closing tag appears only at its end.
+// [Fence.WithTransform] passes every string of the body through a function
+// first, a redactor for example. A body longer than the fence's limit
 // (DefaultMaxBytes unless changed) is replaced by a truncation marker, see
-// [Fence.WithMaxBytes]. That is the last resort: [Fit] and [FitString] cut a
-// list or a long string to a byte budget measured on the whole fenced text, and
-// [Fence.FitCount] any value a server can cut by a count, so the result is never
-// a marker.
+// [Fence.WithMaxBytes]. That is the last resort: [Fence.Fit] and
+// [Fence.FitString] cut a list or a long string to a byte budget measured on
+// the whole fenced text, and [Fence.FitCount] any value a server can cut by a
+// count, so the result is never a marker.
 //
 // A fenced tool returns no structuredContent and declares no output schema:
 // use [Fence.Result] and [Fence.ErrorResult] in a handler whose output type is
@@ -49,6 +51,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tphakala/ruori/internal/escape"
+	"github.com/tphakala/ruori/internal/jsonstr"
 )
 
 const (
@@ -84,6 +87,8 @@ type Fence struct {
 	note     string
 	open     string
 	maxBytes int
+
+	transform func(string) string // nil for none
 }
 
 // New returns a Fence for source, which must be ASCII letters, digits and
@@ -160,30 +165,28 @@ func noteProblem(note string) string {
 // JSON returns v marshaled with json.Marshal (compact) inside the fence. A
 // top-level error value that does not implement json.Marshaler is encoded as
 // its Error text, because json.Marshal would give {}; one that holds a nil
-// pointer is read as [Inspectable] gives it, and a nil pointer is null. The body
-// is then escaped (see the package documentation) and, when longer than the
-// fence's limit, replaced by a truncation marker (see [Fence.WithMaxBytes]); to
-// keep a list or a long string whole, cut it to a byte budget first with [Fit]
-// or [FitString]. A failure, including an error value no part of which can be
-// read, is returned as a [*MarshalError], whose text never includes the value.
-// JSON panics on a nil or zero-value Fence.
+// pointer is read as [Inspectable] gives it, and a nil pointer is null. The
+// body is then escaped (see the package documentation) and, when longer than
+// the fence's limit, replaced by a truncation marker (see
+// [Fence.WithMaxBytes]); to keep a list or a long string whole, cut it to a
+// byte budget first with [Fence.Fit] or [Fence.FitString]. A failure, including
+// an error value no part of which can be read, is returned as a
+// [*MarshalError], whose text never includes the value. JSON panics on a nil or
+// zero-value Fence.
 func (f *Fence) JSON(v any) (string, error) {
 	f.mustInit()
-	b, err := marshalBody(v)
+	b, err := f.marshalBody(v)
 	if err != nil {
 		return "", err
 	}
 	return f.frame(f.limit(b)), nil
 }
 
-// marshalBody returns v marshaled and escaped, before the fence's limit is
-// applied, or a [*MarshalError]. It is the one step every output goes through:
-// [Fence.JSON], [Fence.Text], the detail of a [RefuseWith] error and the probes
-// of [Fence.FitCount], which [Fit] and [FitString] use. A transform planned for
-// the body (see docs/design/fence.md) belongs here, so that it applies to every
-// output and the fitting functions count its result; it will make this a method
-// of the Fence that owns the transform.
-func marshalBody(v any) ([]byte, error) {
+// marshalBody returns v marshaled, transformed and escaped, before the fence's
+// limit is applied, or a [*MarshalError]. It is the one step every value goes
+// through: [Fence.JSON], [Fence.Text], the detail of a [RefuseWith] error and
+// the probes of [Fence.FitCount], which [Fence.Fit] and [Fence.FitString] use.
+func (f *Fence) marshalBody(v any) ([]byte, error) {
 	data, err := errorText(v)
 	if err != nil {
 		return nil, err
@@ -192,7 +195,17 @@ func marshalBody(v any) ([]byte, error) {
 	if err != nil {
 		return nil, &MarshalError{Type: fmt.Sprintf("%T", v), err: err}
 	}
-	return escape.JSON(b), nil
+	return f.finish(b), nil
+}
+
+// finish applies the transform of f to the strings of the JSON b and escapes
+// the result. The escaping comes last, so nothing a transform returns can break
+// the fence.
+func (f *Fence) finish(b []byte) []byte {
+	if f.transform != nil {
+		b = jsonstr.Map(b, f.transform)
+	}
+	return escape.JSON(b)
 }
 
 // errorText returns the text of a top-level error value that has no JSON
@@ -249,7 +262,7 @@ func errorString(e error) (text string, ok bool) {
 // panics on a nil or zero-value Fence.
 func (f *Fence) Text(s string) string {
 	f.mustInit()
-	b, err := marshalBody(s)
+	b, err := f.marshalBody(s)
 	if err != nil {
 		// A string has no Error method and json.Marshal does not fail on it.
 		panic("fence: cannot marshal a string")
@@ -306,16 +319,18 @@ func (f *Fence) Instructions() string {
 }
 
 // WithMaxBytes returns a copy of f whose body is at most n bytes; 0 means no
-// limit. A longer body is replaced by {"truncated":true,"totalBytes":M,"prefix":"..."},
-// where M is the length of the full body and prefix is the longest prefix of
-// the full body, cut between runes and between escape sequences, for which the
-// marker still fits in n bytes. The closing tag stays last. The marker is the
-// last resort: [Fence.FitCount], [Fit] and [FitString] never return one, and the
+// limit. A longer body is replaced by
+// {"truncated":true,"totalBytes":M,"prefix":"..."}, where M is the length of
+// the full body and prefix is the longest prefix of the full body, cut between
+// runes and between escape sequences, for which the marker still fits in n
+// bytes. The closing tag stays last. The marker is the last resort:
+// [Fence.FitCount], [Fence.Fit] and [Fence.FitString] never return one, and the
 // limit only bounds what they fit. Without a limit the text of [Fence.JSON] is
-// always the whole value, so a server that fits a value in a loop of its own can
-// compare the length of that text with its budget. Keep such a budget within the
-// limit of the fence whose [Fence.Middleware] the server runs: in an error
-// result the middleware fences a text with a longer body again and cuts it.
+// always the whole value, so a server that fits a value in a loop of its own
+// can compare the length of that text with its budget. Keep such a budget
+// within the limit of the fence whose [Fence.Middleware] the server runs: in an
+// error result the middleware fences a text with a longer body again and cuts
+// it.
 //
 // WithMaxBytes panics on a nil or zero-value Fence, a negative n, and
 // 0 < n < 1024.
@@ -326,6 +341,38 @@ func (f *Fence) WithMaxBytes(n int) *Fence {
 	}
 	g := *f
 	g.maxBytes = n
+	return &g
+}
+
+// WithTransform returns a copy of f that passes every string of a body through
+// fn, for example to redact secrets. fn gets each string decoded, object names
+// included, so an escape in a json.RawMessage hides nothing from it. What it
+// returns is encoded and escaped like any other text. Two names that become
+// equal both stay. On a fence that has a transform, fn gets what that returns.
+//
+// The transform applies to every text the copy fences, to what
+// [Fence.Middleware] of the copy fences, and there also to the body of a block
+// in an error result that is a fence already. It does not apply to the server's
+// own text, such as the reason of a refusal, nor to a successful result that
+// was made without this copy.
+//
+// Numbers, booleans and null do not reach fn. A []byte reaches it as base64,
+// and a string that holds JSON, as a field with the ",string" option does, with
+// the escapes of that JSON.
+//
+// fn must be idempotent, because one text can pass through it more than once,
+// and safe for concurrent use. WithTransform panics on a nil fn and on a nil or
+// zero-value Fence.
+func (f *Fence) WithTransform(fn func(string) string) *Fence {
+	f.mustInit()
+	if fn == nil {
+		panic("fence: WithTransform function is nil")
+	}
+	g := *f
+	g.transform = fn
+	if first := f.transform; first != nil {
+		g.transform = func(s string) string { return fn(first(s)) }
+	}
 	return &g
 }
 
