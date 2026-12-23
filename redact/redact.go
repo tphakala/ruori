@@ -161,6 +161,9 @@ func (r *Redactor) hideSecrets(s string) string {
 	return b.String()
 }
 
+// schemeChars are the characters the scheme of a URL can hold.
+const schemeChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-."
+
 // maxEscapes is the number of backslashes in front of a quote in JSON that is
 // three levels deep in strings of JSON.
 const maxEscapes = 7
@@ -251,14 +254,10 @@ func unparsedPart(raw string) int {
 		return len(raw)
 	}
 	before := strings.TrimLeft(strings.TrimRight(raw[:start], `/\`), ` "'\`)
-	if scheme, colon := strings.CutSuffix(before, ":"); before != "" && (!colon || strings.ContainsFunc(scheme, notInScheme)) {
+	if scheme, colon := strings.CutSuffix(before, ":"); before != "" && (!colon || strings.Trim(scheme, schemeChars) != "") {
 		return 0
 	}
 	return start
-}
-
-func notInScheme(r rune) bool {
-	return r > unicode.MaxASCII || !isAlnum(byte(r)) && !strings.ContainsRune("+-.", r)
 }
 
 // hideUserInfo replaces what stands between "//" and the last "@" before the end
@@ -339,10 +338,10 @@ func slashes(s string) (end int) {
 // authorityLen returns the length of the character at the start of s, which JSON
 // can write as \uXXXX, or 0 when it ends an authority.
 func authorityLen(s string) int {
-	const escape = len(`\u0000`)
-	if len(s) >= escape && strings.HasPrefix(s, `\u`) {
-		if r, err := strconv.ParseUint(s[len(`\u`):escape], 16, 16); err == nil && (r > unicode.MaxASCII || !endsAuthority(byte(r))) {
-			return escape
+	const written = len(`\u0000`)
+	if len(s) >= written && strings.HasPrefix(s, `\u`) {
+		if r, err := strconv.ParseUint(s[len(`\u`):written], 16, 16); err == nil && (r > unicode.MaxASCII || !endsAuthority(byte(r))) {
+			return written
 		}
 	}
 	if endsAuthority(s[0]) {
