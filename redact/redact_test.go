@@ -147,6 +147,14 @@ func TestRedactUserInfo(t *testing.T) {
 		{"file:///etc/a@b file:///C:/a@b /// a@b", "file:///etc/a@b file:///C:/a@b /// a@b"},
 		// A URL that url.Parse cannot read, and other texts of that form.
 		{`{"e":"parse \"x:\/\/a:pw\": y"}`, `{"e":"parse \"x:\/\/[REDACTED]\": y"}`},
+		{`parse "svc:Pa55//w0rd@h": y, parse "//a:b": y`, `parse "[REDACTED]": y, parse "//[REDACTED]": y`},
+		{`parse "x://h/\\": y, parse "x://a:b\\": y`, `parse "x://h/\\": y, parse "x://[REDACTED]": y`},
+		{`parse "x://h parse \"y://a:b\": z" z`, `parse "x://h parse \"y://[REDACTED]\": z" z`},
+		{`parse "x://h/ parse \"y://a:b\": z": w`, `parse "x://h/ parse \"y://[REDACTED]\": z": w`},
+		// No such error, or one without a URL.
+		{`{"a":"parse \"x://a","b":"c@d\": y"}`, `{"a":"parse \"x://a","b":"c@d\": y"}`}, // the string ends first
+		{`cannot parse "https://h/a@b" as a date, parse "mod@v1.2.3": y`, `cannot parse "https://h/a@b" as a date, parse "mod@v1.2.3": y`},
+		{`parse ": x`, `parse ": x`},
 		{`parse "https://tok en@h/a": net/url: invalid userinfo`, `parse "https://[REDACTED]": net/url: invalid userinfo`},
 		{`parse "http://local host/a": invalid character " " in host name`, `parse "http://local host/a": invalid character " " in host name`},
 		{`parse "https://h:80/%zz": x, parse "https://[::1]:80/%zz": x`, `parse "https://h:80/%zz": x, parse "https://[::1]:80/%zz": x`},
@@ -168,30 +176,34 @@ func TestRedactUserInfo(t *testing.T) {
 // later version of Go fails the test.
 func TestRedactURLThatDoesNotParse(t *testing.T) {
 	t.Parallel()
-	parts := []string{"/", "?", "#", "[", "]", "\\", "%", " ", "\n", `"`, `": `, `\": `, "<", ">", "`", "/x@", "@x:y/", "@x:y#", "/x@y#", "#x@"}
+	parts := []string{"/", "?", "#", "[", "]", "\\", "%", " ", "\n", `"`, `": `, `\": `, "<", ">", "`", "/x@", "@x:y/", "@x:y#", "/x@y#", "#x@", "//"}
 	for _, part := range parts {
-		for _, scheme := range []string{"postgres:", " postgres:", "\tpostgres:"} { // white space from a settings file
+		for _, scheme := range []string{"postgres:", " postgres:", "\tpostgres:", `"postgres:`} { // a settings file can leave white space and quotes
 			_, err := url.Parse(scheme + "//svc:Pa55" + part + "w0rd@db.example.com/app")
 			if err == nil {
 				t.Errorf("url.Parse took a password with %q", part)
 				continue
 			}
-			inJSON, jsonErr := json.Marshal(err.Error())
-			if jsonErr != nil {
-				t.Fatal(jsonErr)
-			}
-			quoted := strings.Trim(strconv.Quote(scheme), `"`) + "//[REDACTED]"
-			for in, start := range map[string]string{
-				err.Error():    `parse "` + quoted + `": `,
-				string(inJSON): `"parse \"` + strings.ReplaceAll(quoted, `\`, `\\`) + `\": `,
-			} {
+			in, start := err.Error(), "parse "+strconv.Quote(scheme+"//[REDACTED]")+": "
+			for level := range 4 { // of JSON in JSON
 				got := redact.New().Redact(in)
 				if !strings.HasPrefix(got, start) || len(got) == len(start) || strings.Contains(got, "Pa55") || strings.Contains(got, "w0rd") {
-					t.Errorf("Redact(%s) = %s, want %s and the reason", in, got, start)
+					t.Errorf("level %d: Redact(%s) = %s, want %s and the reason", level, in, got, start)
 				}
+				in, start = inJSON(t, in), inJSON(t, start)
 			}
 		}
 	}
+}
+
+// inJSON returns s as the inside of a JSON string.
+func inJSON(t *testing.T, s string) string {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b[1 : len(b)-1])
 }
 
 // Long texts that a quadratic search takes far too long for: many starts of a

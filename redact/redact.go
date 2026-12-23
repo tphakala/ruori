@@ -42,15 +42,6 @@ const (
 
 var placeholder = regexp.MustCompile(`\[REDACTED(?:_IP|_MAC|_EMAIL)?\]`)
 
-// unparsable is what url.Parse says about a URL it cannot read, up to the reason:
-// the quote with the text up to the "//", what follows, and the end of the quote.
-// The URL is quoted with %q (net/url/url.go:40, Go 1.27.5). The second pattern is
-// for the same text in a JSON string, where each quote and backslash is escaped.
-var unparsable = []*regexp.Regexp{
-	regexp.MustCompile(`(parse "[^"/]*//)((?:[^"\\]|\\.)*)(": )`),
-	regexp.MustCompile(`(parse \\"[^"/]*/\\?/)((?:[^"\\]|\\[^"\\]|\\\\(?:\\["\\]|[^"\\]))*)(\\": )`),
-}
-
 // invalidPort is what net/url says about a port that is no number
 // (net/url/url.go:562 and 631, Go 1.27.5). What it quotes can be the start of a
 // password that has a "/" in it. The quotes are escaped when the text is JSON.
@@ -178,24 +169,84 @@ func (r *Redactor) hideSecrets(s string) string {
 	return b.String()
 }
 
-// hideUnparsable replaces all that follows the "//" of a URL that url.Parse could
-// not read, unless it is plain that it holds no user info. Where that ends cannot
-// be told: a "/", "#" or "@" in the password can be what the parser failed on.
+// maxEscapes is the number of backslashes in front of a quote in JSON that is
+// three levels deep in strings of JSON.
+const maxEscapes = 7
+
+// hideUnparsable replaces the URL that url.Parse quotes in its error,
+// `parse "...": reason` (net/url/url.go:40, Go 1.27.5), unless it is plain that it
+// holds no user info. Where that ends cannot be told: a "/", "#" or "@" in the
+// password can be what the parser failed on. The scheme stays.
 func hideUnparsable(s string) string {
-	if !strings.Contains(s, "parse ") {
-		return s // ReplaceAllStringFunc copies also when nothing matches
+	var b strings.Builder
+	done := 0
+	for i := 0; ; {
+		at := strings.Index(s[i:], "parse ")
+		if at < 0 {
+			break
+		}
+		i += at + len("parse ")
+		rest := strings.TrimLeft(s[i:], `\`)
+		escapes := len(s) - i - len(rest)
+		if escapes > maxEscapes || !strings.HasPrefix(rest, `"`) {
+			continue
+		}
+		i += escapes + 1
+		end := i + quoteEnd(s[i:], escapes)
+		if end < i || !strings.HasPrefix(s[end+escapes:], `": `) {
+			continue
+		}
+		if from := i + unparsedPart(s[i:end]); from < end {
+			b.WriteString(s[done:from])
+			b.WriteString(hidden)
+			done, i = end, end
+		}
 	}
-	for _, form := range unparsable {
-		s = form.ReplaceAllStringFunc(s, func(text string) string {
-			start, end, _ := nextAuthority(text, 0)
-			part := form.FindStringSubmatch(text)
-			if !strings.Contains(part[2], "@") && !notHostPort(text[start:end]) {
-				return text
+	if done == 0 {
+		return s
+	}
+	b.WriteString(s[done:])
+	return b.String()
+}
+
+// quoteEnd returns the offset in s of the end of a text that %q has quoted, or -1.
+// s starts behind the first quote. That quote has some escapes, the backslashes
+// JSON puts in front of it: 2^n-1 of them n levels deep. The quote at the end has
+// as many, a quote in the text 2^(n+1)-1, and each backslash of the text adds
+// 2^(n+1) in front of either. With fewer it ends a string around the text.
+func quoteEnd(s string, escapes int) int {
+	const written = 2 // backslashes, that %q and JSON write for one
+	run := 0
+	for i := range len(s) {
+		if s[i] == '\\' {
+			run++
+			continue
+		}
+		if s[i] == '"' {
+			switch rest := run % (written * (escapes + 1)); {
+			case rest == escapes:
+				return i - escapes
+			case rest < escapes:
+				return -1
 			}
-			return part[1] + hidden + part[3]
-		})
+		}
+		run = 0
 	}
-	return s
+	return -1
+}
+
+// unparsedPart returns the offset of what to replace in a URL that url.Parse could
+// not read: behind the "//", or 0 when more than a scheme stands in front of it,
+// and the length of the URL when it holds no user info.
+func unparsedPart(raw string) int {
+	start, end, ok := nextAuthority(raw, 0)
+	if !ok || !strings.Contains(raw, "@") && !notHostPort(raw[start:end]) {
+		return len(raw)
+	}
+	if scheme := strings.TrimRight(raw[:start], `/\`); strings.IndexByte(scheme, ':') != len(scheme)-1 {
+		return 0
+	}
+	return start
 }
 
 // hideUserInfo replaces what stands between "//" and the last "@" before the end
