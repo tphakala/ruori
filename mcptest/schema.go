@@ -157,20 +157,18 @@ type schemaProperty struct {
 	covered bool
 }
 
-// walker visits the properties of an in-place group, and with all set the
-// groups below it.
+// walker visits an in-place group, and with all set the groups below it.
 type walker struct {
 	all   bool
-	yield func(schemaProperty) bool
+	visit func(members []member) bool
 }
 
-// group yields the properties of the in-place group rooted at n, then, with
-// all set, walks the groups below its members. It returns false as soon as
-// yield does.
+// group visits the in-place group rooted at n, then, with all set, walks the
+// groups below its members. It returns false as soon as visit does.
 func (w walker) group(n map[string]any, ptr string) bool {
 	var members []member
 	collectGroup(n, ptr, &members)
-	if !w.yieldProperties(members) {
+	if !w.visit(members) {
 		return false
 	}
 	if !w.all {
@@ -189,9 +187,31 @@ func (w walker) group(n map[string]any, ptr string) bool {
 	return true
 }
 
+// openObjects yields the pointer of each in-place group below root, root's own
+// included, that lists properties and says nothing about others: no member has
+// additionalProperties or unevaluatedProperties. The root needs that also when
+// it lists none, because the arguments of a call are always an object. A group
+// with a reference is left out, because the walk does not follow it.
+func openObjects(root map[string]any) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		walker{all: true, visit: func(members []member) bool {
+			open := members[0].ptr == ""
+			for _, m := range members {
+				for _, kw := range []string{"additionalProperties", "unevaluatedProperties", "$ref", "$dynamicRef", "$recursiveRef"} {
+					if m.node[kw] != nil {
+						return true
+					}
+				}
+				open = open || m.node["properties"] != nil
+			}
+			return !open || yield(members[0].ptr)
+		}}.group(root, "")
+	}
+}
+
 // yieldProperties yields the properties of every member, each member's sorted
 // by name.
-func (w walker) yieldProperties(members []member) bool {
+func yieldProperties(members []member, yield func(schemaProperty) bool) bool {
 	described := map[string]bool{}
 	for _, m := range members {
 		props, _ := m.node["properties"].(map[string]any)
@@ -209,7 +229,7 @@ func (w walker) yieldProperties(members []member) bool {
 				schema:  props[name],
 				covered: described[name],
 			}
-			if !w.yield(p) {
+			if !yield(p) {
 				return false
 			}
 		}
@@ -221,13 +241,12 @@ func (w walker) yieldProperties(members []member) bool {
 // member of its in-place group describes it.
 func walkProperties(root map[string]any, depth DescriptionDepth) iter.Seq[schemaProperty] {
 	return func(yield func(schemaProperty) bool) {
-		switch depth {
-		case DescriptionsOff:
-		case DescriptionsTopLevel:
-			walker{all: false, yield: yield}.group(root, "")
-		case DescriptionsAll:
-			walker{all: true, yield: yield}.group(root, "")
+		if depth == DescriptionsOff {
+			return
 		}
+		walker{all: depth == DescriptionsAll, visit: func(members []member) bool {
+			return yieldProperties(members, yield)
+		}}.group(root, "")
 	}
 }
 

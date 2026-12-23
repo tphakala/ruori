@@ -3,9 +3,11 @@
 //
 // [Lint] returns every finding for a tool list, [AssertTools] reports them on a
 // testing.TB, and [Connect] and [ListTools] give a test the client side of a
-// server. [ExpectNames] checks the listed names against a set the test holds,
-// such as the tools a policy exposes. [AssertGolden] compares a tool list with
-// a golden file, so a change to the tool surface shows in a diff.
+// server. [ConnectClient] does so with a client of the test's own, such as one
+// that answers an elicitation. [ExpectNames] checks the listed names against a
+// set the test holds, such as the tools a policy exposes. [AssertGolden]
+// compares a tool list with a golden file, so a change to the tool surface shows
+// in a diff.
 // [SchemaProperties] walks the properties of a schema the way the description
 // rules do, for a custom [Check] rule. The rules, their defaults and the
 // options that change them are in docs/design/mcptest.md.
@@ -22,13 +24,25 @@ import (
 // fails the test.
 func Connect(tb testing.TB, s *mcp.Server) *mcp.ClientSession {
 	tb.Helper()
-	cs, _ := connect(tb, s)
+	return ConnectClient(tb, s, newClient(), nil)
+}
+
+// ConnectClient is [Connect] with the test's own client, for a test that needs
+// an elicitation or sampling handler, roots, client middleware or, through opts,
+// a protocol version. opts may be nil.
+func ConnectClient(tb testing.TB, s *mcp.Server, client *mcp.Client, opts *mcp.ClientSessionOptions) *mcp.ClientSession {
+	tb.Helper()
+	cs, _ := connect(tb, s, client, opts)
 	return cs
 }
 
-// connect is [Connect] that also returns the server session, so a caller can
-// close both sessions before the test ends.
-func connect(tb testing.TB, s *mcp.Server) (*mcp.ClientSession, *mcp.ServerSession) {
+func newClient() *mcp.Client {
+	return mcp.NewClient(&mcp.Implementation{Name: "mcptest-client", Version: "v0"}, nil)
+}
+
+// connect is [ConnectClient] that also returns the server session, so a caller
+// can close both sessions before the test ends.
+func connect(tb testing.TB, s *mcp.Server, client *mcp.Client, opts *mcp.ClientSessionOptions) (*mcp.ClientSession, *mcp.ServerSession) {
 	tb.Helper()
 	ctx := tb.Context()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -37,8 +51,7 @@ func connect(tb testing.TB, s *mcp.Server) (*mcp.ClientSession, *mcp.ServerSessi
 		tb.Fatalf("mcptest: server connect: %v", err)
 	}
 	tb.Cleanup(func() { _ = ss.Close() })
-	client := mcp.NewClient(&mcp.Implementation{Name: "mcptest-client", Version: "v0"}, nil)
-	cs, err := client.Connect(ctx, clientTransport, nil)
+	cs, err := client.Connect(ctx, clientTransport, opts)
 	if err != nil {
 		tb.Fatalf("mcptest: client connect: %v", err)
 	}
@@ -51,7 +64,7 @@ func connect(tb testing.TB, s *mcp.Server) (*mcp.ClientSession, *mcp.ServerSessi
 // error fails the test.
 func ListTools(tb testing.TB, s *mcp.Server) []*mcp.Tool {
 	tb.Helper()
-	cs, ss := connect(tb, s)
+	cs, ss := connect(tb, s, newClient(), nil)
 	defer func() {
 		_ = cs.Close()
 		_ = ss.Close()

@@ -25,6 +25,7 @@ const (
 	RuleDestructiveName    = "destructive-name"
 	RuleDestructiveWarning = "destructive-warning"
 	RuleInputSchema        = "input-schema"
+	RuleOpenInput          = "open-input"
 	RuleOutputSchema       = "output-schema"
 	RuleEnumLeak           = "enum-leak"
 	RuleSiblingMention     = "sibling-mention"
@@ -299,6 +300,7 @@ func checkDestructiveWarning(c *collector, t *mcp.Tool, cfg *config) {
 
 func checkSchemas(c *collector, t *mcp.Tool, cfg *config) {
 	checkSchema(c, RuleInputSchema, "input", t.InputSchema, cfg.inputDepth, true)
+	checkOpenInput(c, t)
 	switch cfg.outputSchema {
 	case SchemaForbidden:
 		// A schema that cannot be read still exists, so it is not absent.
@@ -333,6 +335,25 @@ func checkSchema(c *collector, rule, kind string, schema any, depth DescriptionD
 	}
 	if strings.Contains(node.json, "enum=") {
 		c.add(RuleEnumLeak, "the %s schema contains \"enum=\"; a description lists the enum values by hand", kind)
+	}
+}
+
+// checkOpenInput reports each object value of the input schema that does not say
+// what happens to a property it does not list. go-sdk then passes the call on, and
+// a typed handler never sees the property, so a misspelled filter or an invented
+// "dry_run" is lost without an error.
+func checkOpenInput(c *collector, t *mcp.Tool) {
+	doc, present, err := readSchema(t.InputSchema)
+	if err != nil || !present {
+		return // an input-schema finding
+	}
+	for ptr := range openObjects(doc.value) {
+		where := "the input schema"
+		if ptr != "" {
+			where = strconv.Quote(ptr)
+		}
+		c.add(RuleOpenInput, "%s does not say what happens to a property it does not list: "+
+			"set additionalProperties to false, or to true if the tool reads other names", where)
 	}
 }
 

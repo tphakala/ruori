@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `mcptest`: `ConnectClient` is `Connect` with a client and session options of the test's own, for a test that needs an elicitation handler, roots, client middleware or a protocol version.
+
+### Changed
+
+- `mcptest`: `Lint` and `AssertTools` have a new rule, `open-input` (`RuleOpenInput`): an input schema has to say, with `additionalProperties` or `unevaluatedProperties`, what happens to a property it does not list, at the root and in every object below it that lists properties. go-sdk drops such an argument without an error when the schema says nothing. Set `false` to refuse it, or `true` when the tool reads other names. Schemas derived from a struct or a map pass. The one for an input of type `any` does not, so give such a tool its own `InputSchema`.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

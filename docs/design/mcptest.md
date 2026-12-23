@@ -7,6 +7,7 @@ Design note for `github.com/tphakala/ruori/mcptest`. It is reviewed before the c
 An MCP client chooses tools from their names, titles, descriptions and annotations. Each server in the family carries its own test that checks those fields, and the copies disagree on details. `mcptest` is one linter with the details turned into options, two helpers to read the tools a server lists over a real in-memory session, and a golden-file assertion that pins the whole tool surface.
 
 - `Connect(tb, s)` connects a client to `s` over an in-memory transport and returns the session. Both sessions close in `tb.Cleanup`; a connect error is `tb.Fatalf`.
+- `ConnectClient(tb, s, client, opts)` is `Connect` with a client the test made, for a test that needs an elicitation or sampling handler, roots or client middleware. `opts` are the go-sdk session options and can set a protocol version. The helper has no options of its own.
 - `ListTools(tb, s)` returns every listed tool, following pagination, and closes its sessions before it returns.
 - `Lint(tools, opts...)` returns every finding for a tool list. It does not need a server, so a test can lint a literal list.
 - `AssertTools(tb, s, opts...)` lists the tools and reports each finding with `tb.Errorf`, so one run shows every defect.
@@ -31,6 +32,7 @@ Normalization for title and description comparisons: lowercase, replace `_`, `-`
 | `destructive-name` | A tool with annotations whose `DestructiveHint` is unset or false must not have a name that, lowercased with `-` and `.` read as `_`, starts with a destructive prefix. The defaults are `delete_`, `remove_`, `purge_`, `drop_`, `reset_`, `destroy_`, `erase_`, `wipe_`, `truncate_` and `revoke_`. A read-only tool named `delete_x` is a finding too, because its name contradicts its hints. Nil annotations are skipped (the `annotations` rule reports them). |
 | `destructive-warning` | A non-read tool with `DestructiveHint` true must name the danger in its description: the lowercased description, with whitespace collapsed, must contain at least one word from every group, starting a word (at the start, or after a rune that is not a letter, a digit, a hyphen (`-`, U+2010, U+2011, U+FE63, U+FF0D) or a format character such as the soft hyphen), so `non-destructive` does not count as `destructive` and `permanently` counts as `permanent`. En and em dashes separate words. A match preceded by `not`, `no`, `never`, `non` or a word ending in `n't` within the two words before it does not count, and the window stops at a word ending in `.`, `,`, `;`, `:`, `!` or `?`. The default is one group: `destructive`, `cannot be undone`, `irreversible`, `permanent`. |
 | `input-schema` | The schema must exist, and every property the schema walk reaches must be described (see Schema walk). |
+| `open-input` | Every object value of the input schema must say what happens to a property it does not list (see Open input objects). |
 | `output-schema` | When a schema is present, the properties of the root value must be described (see Schema walk). Presence follows `OutputSchema`. |
 | `enum-leak` | The marshaled input or output schema must not contain `enum=`, which is how a description that lists the enum values by hand leaks into a schema. |
 | `sibling-mention` | Off by default. |
@@ -76,6 +78,21 @@ A node and the subschemas reachable from it through in-place keywords form a gro
 Messages name the property by its JSON Pointer (RFC 6901) from the schema root, for example `/properties/filter/items/properties/name` or `/$defs/Address/properties/street`. A `~` in a key is written `~0` and a `/` is written `~1`, so the pointer is unambiguous for any property name, definition name or `patternProperties` pattern. `SchemaProperties(schema, depth)` yields the same property locations with their pointers in a fixed order: for each group, its members' properties (members in walk order, properties sorted by name), then the groups below it. It does not say which ones need a description.
 
 Schemas go-sdk generates from Go types inline shared types, so their properties sit only under `properties`, `items` and `additionalProperties` (jsonschema-go v0.4.3, the version go-sdk v1.9.1 requires). The other keywords come from hand-written schemas and from tools other servers list.
+
+## Open input objects
+
+A schema that lists properties and says nothing about others accepts any name. go-sdk then passes the call on, and drops the property when it decodes the arguments into the handler's input type. So a model that invents `dry_run` on a delete tool gets a real delete, and one that misspells a filter deletes, or lists, without the filter. The `open-input` rule asks every tool to decide, read tools too.
+
+A value passes when a schema of its in-place group (see Schema walk) has `additionalProperties` or `unevaluatedProperties`, whatever its value. `false` makes the SDK refuse the call and name the property. `true`, or a schema, says that the tool reads other names. So the rule needs no option. JSON `null` does not count, because it is no schema.
+
+- The root always needs it. The arguments of a call are an object, so `{"type": "object"}` on a tool without parameters drops an invented argument in the same way.
+- Below the root, only a value whose group has `properties` needs it. A field that takes anything, `{}` or `{"type": "object"}`, is left alone.
+- A group with a `$ref`, `$dynamicRef` or `$recursiveRef` is left alone, because the walk does not follow it. A definition is checked where it is defined.
+- `InputDescriptions` does not change the rule: it reads the whole input schema at every depth. Output schemas are not checked.
+
+The message names the value by its JSON Pointer, `"/properties/filter/items"`, or as `the input schema` for the root, whose pointer is empty.
+
+The schema go-sdk derives from a struct type sets `additionalProperties` to false at every level, and the one for a map type gives the schema of the values, so neither has a finding. For an input of type `any` it is `{"type": "object"}`. That handler gets every name, so the tool brings a schema of its own with `"additionalProperties": true`.
 
 ## Sibling mentions
 
@@ -126,7 +143,9 @@ The form is a JSON array sorted by name. Each element has these keys in this ord
 - The output schema rule sees only the listed schema, not what a handler returns, so it cannot detect a handler that returns a non-nil output next to fenced text.
 - `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
 - Tool names are not checked: go-sdk v1.9.1 only logs an invalid name at registration (`mcp/server.go:339-341`), and a name's style is a house rule (`Check`).
-- Schemas are checked for descriptions and the `enum=` leak, not for validity.
+- Schemas are checked for descriptions, the `enum=` leak and open input objects, not for validity.
+- The `open-input` rule reads each in-place group by itself. A schema that only narrows an object described elsewhere, in `contains` or under a property in a `then` or `allOf` branch, is a finding too; `"additionalProperties": true` there is right and changes nothing. A definition that an `allOf` combines with others and that the combining schema closes with `unevaluatedProperties` is a finding that cannot be answered that way, because `true` in the definition would undo the closing. Such a tool filters the result of `Lint`.
+- In a group whose branches differ, one branch that says it is enough for the rule.
 - `$ref` is not followed (see Schema walk). A property that only references a definition needs its own description, and at `DescriptionsTopLevel` a root whose properties come only through `$ref`, such as a `oneOf` of `$ref` branches, checks nothing; `DescriptionsAll` checks the definitions.
 - A group member that reuses a property name with a different meaning inherits the other member's description.
 - A golden of `ListTools` output sees only the tools the server lists, so a policy that hides tools hides them from the file too; pin `policy.Registrar.Tools` to cover them.

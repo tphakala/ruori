@@ -16,13 +16,13 @@ func ExampleLint() {
 			Name:        "list_hosts",
 			Description: "Lists the hosts in a space, with their names, addresses and status.",
 			Annotations: &mcp.ToolAnnotations{Title: "Hosts in a space", ReadOnlyHint: true, OpenWorldHint: new(true)},
-			InputSchema: map[string]any{"type": "object"},
+			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
 		},
 		{
 			Name:        "delete_host",
 			Description: "Deletes a host by name and releases its address in the address plan.",
 			Annotations: &mcp.ToolAnnotations{Title: "Delete a host", DestructiveHint: new(true), OpenWorldHint: new(true)},
-			InputSchema: map[string]any{"type": "object"},
+			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
 		},
 	}
 	for _, f := range mcptest.Lint(tools) {
@@ -52,8 +52,9 @@ func ExampleSchemaProperties() {
 		Description: "Lists the hosts in a space, with their names, addresses and status.",
 		Annotations: &mcp.ToolAnnotations{Title: "Hosts in a space", ReadOnlyHint: true, OpenWorldHint: new(true)},
 		InputSchema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"space": map[string]any{"type": "string", "description": "Space to list."}},
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties":           map[string]any{"space": map[string]any{"type": "string", "description": "Space to list."}},
 			"anyOf": []any{map[string]any{
 				"properties": map[string]any{"name": map[string]any{"type": "string", "description": "Host name"}},
 			}},

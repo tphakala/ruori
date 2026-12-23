@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tphakala/ruori/fence"
+	"github.com/tphakala/ruori/mcptest"
 	"github.com/tphakala/ruori/policy"
 )
 
@@ -34,19 +35,8 @@ const (
 // connectAs connects a client with opts to s under protocol version.
 func connectAs(tb testing.TB, s *mcp.Server, version string, opts *mcp.ClientOptions) *mcp.ClientSession {
 	tb.Helper()
-	serverTransport, clientTransport := mcp.NewInMemoryTransports()
-	ss, err := s.Connect(tb.Context(), serverTransport, nil)
-	if err != nil {
-		tb.Fatalf("server connect: %v", err)
-	}
-	tb.Cleanup(func() { _ = ss.Close() })
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "confirm-test", Version: "v0"}, opts).
-		Connect(tb.Context(), clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: version})
-	if err != nil {
-		tb.Fatalf("client connect: %v", err)
-	}
-	tb.Cleanup(func() { _ = cs.Close() })
-	return cs
+	client := mcp.NewClient(&mcp.Implementation{Name: "confirm-test", Version: "v0"}, opts)
+	return mcptest.ConnectClient(tb, s, client, &mcp.ClientSessionOptions{ProtocolVersion: version})
 }
 
 // asksForDelete returns a registrar that exposes every built-in class and asks
