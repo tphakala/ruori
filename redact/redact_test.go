@@ -133,6 +133,12 @@ func TestRedactUserInfo(t *testing.T) {
 		{"x://svc:[REDACTED]/cd@h", "x://[REDACTED]@h"},
 		{"x://a:b//c@d x://svc:ab/c@d@h", "x://[REDACTED]@d x://[REDACTED]@h"},
 		{"https://example.com:x/p?mail=a@b.example", "https://[REDACTED]@b.example"}, // too much of a broken URL
+		// A user name with an "@": "corp.example:Pa55" is no host and port.
+		{"smtp://alerts@corp.example:Pa55/w0rd@smtp.corp.example:587", "smtp://[REDACTED]@smtp.corp.example:587"},
+		{"smtp://alerts@corp.example:Pa55@smtp.corp.example:587/a@b", "smtp://[REDACTED]@smtp.corp.example:587/a@b"},
+		// JSON writes some characters as an escape. "/", "<" and the like end the authority in that form too.
+		{`{"proxy":"https://R\u0026D:Pa55w0rd@h/x","p":"https://j\u00e4rvi:2024\u0026Pa55@h"}`, `{"proxy":"https://[REDACTED]@h/x","p":"https://[REDACTED]@h"}`},
+		{`"https://\u0026D:Pa55w0rd@h https://h\u002fa@b https://h\u003ca@b https://h\u00zza@b"`, `"https://[REDACTED]@h https://h\u002fa@b https://h\u003ca@b https://h\u00zza@b"`},
 		// The "@" of another word or value is not taken.
 		{"x://svc:ab/c d@h x://svc:ab/\na@h", "x://svc:ab/c d@h x://svc:ab/\na@h"},
 		{"x://a:b/c\n d@h x://a:b/\"a@h <x://a:b/>a@h x://a:b/<a@h `x://a:b/`a@h", "x://a:b/c\n d@h x://a:b/\"a@h <x://a:b/>a@h x://a:b/<a@h `x://a:b/`a@h"},
@@ -145,9 +151,11 @@ func TestRedactUserInfo(t *testing.T) {
 		{`Get "https:///user:pw@h/a": http: no Host in request URL`, `Get "https:///[REDACTED]@h/a": http: no Host in request URL`},
 		{`"https:\/\/\/user:pw@h" ////user@h`, `"https:\/\/\/[REDACTED]@h" ////[REDACTED]@h`},
 		{"file:///etc/a@b file:///C:/a@b /// a@b", "file:///etc/a@b file:///C:/a@b /// a@b"},
+		{"a@b x:///", "a@b x:///"},
 		// A URL that url.Parse cannot read, and other texts of that form.
 		{`{"e":"parse \"x:\/\/a:pw\": y"}`, `{"e":"parse \"x:\/\/[REDACTED]\": y"}`},
 		{`parse "svc:Pa55//w0rd@h": y, parse "//a:b": y`, `parse "[REDACTED]": y, parse "//[REDACTED]": y`},
+		{`parse "tok//en@h": y, parse "PGPASSWORD=S3cret DATABASE_URL=x://a@h": y`, `parse "[REDACTED]": y, parse "[REDACTED]": y`},
 		{`parse "x://h/\\": y, parse "x://a:b\\": y`, `parse "x://h/\\": y, parse "x://[REDACTED]": y`},
 		{`parse "x://h parse \"y://a:b\": z" z`, `parse "x://h parse \"y://[REDACTED]\": z" z`},
 		{`parse "x://h/ parse \"y://a:b\": z": w`, `parse "x://h/ parse \"y://[REDACTED]\": z": w`},
@@ -366,6 +374,9 @@ func FuzzRedact(f *testing.F) {
 	f.Add(`//h[a%40b.cc:ba\/\/@`, []byte{}, "", "")
 	f.Add("1:2:3:4:5:6:7::00-00-5e-00-53-01", []byte{}, "", "")
 	f.Add(`parse "x://a:b//c:d": invalid port ":b" after host parse \"x://a:b\": invalid port`, []byte{}, "", "")
+	// A quote that one step takes away must not have stopped another one.
+	f.Add(`parse "//@invalid port \""\" after host": `, []byte{}, "", "")
+	f.Add(`parse "@parse \"//\\"@\": ": `, []byte{}, "", "")
 	f.Add(`parse " x://a:b\": c@d": y parse \" x:\/\/a:b\\\": c@d\": z" parse "\"//a:b": `, []byte{}, "x", `\"`)
 	f.Add(`parse "x://a:P@x:ss/w": y, parse \"x://a:b\": z" parse "//192.0.2.1:8": a@b.cc": `, []byte{}, "x:", "a:b")
 	f.Add(`parse "x://svc:ab/cd+ef@db.example.com/app": invalid port ":ab" after host`, []byte{}, "hunter2", "port")

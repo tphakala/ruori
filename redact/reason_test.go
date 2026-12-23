@@ -24,6 +24,26 @@ type panics struct{ error }
 
 func (panics) Unwrap() error { panic("no") }
 
+// endlessError has a chain of network errors without an end: the As method of what
+// it wraps makes up the next one.
+type (
+	endlessError struct{}
+	madeUpError  struct{}
+)
+
+func (endlessError) Error() string   { return "endless" }
+func (endlessError) Timeout() bool   { return false }
+func (endlessError) Temporary() bool { return false }
+func (endlessError) Unwrap() error   { return madeUpError{} }
+func (madeUpError) Error() string    { return "made up" }
+func (madeUpError) As(target any) bool {
+	e, ok := target.(*net.Error)
+	if ok {
+		*e = endlessError{}
+	}
+	return ok
+}
+
 // listen serves every connection with serve and closes it.
 func listen(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
@@ -161,6 +181,8 @@ func TestReason(t *testing.T) {
 		{"wrapped deadline", &url.Error{Op: "Get", Err: fmt.Errorf("retry: %w", context.DeadlineExceeded)}, "request timed out"},
 		{"timed out in the system", socket(errSystemTimedOut), "request timed out"},
 		{"wrapped read deadline", &url.Error{Op: "Get", Err: fmt.Errorf("broken: %w", &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded})}, "request timed out"},
+		{"endless", endlessError{}, "request failed"},
+		{"below a nil pointer", &url.Error{Op: "Get", Err: errors.Join((*net.OpError)(nil), io.EOF)}, "connection closed early"},
 		{"refused", get(ctx, refused, &http.Transport{}), "connection refused"},
 		{"reset", read(resetting, 5*time.Second), "connection reset"},
 		{"unreachable host", socket(errSystemHostUnreachable), "host or network unreachable"},

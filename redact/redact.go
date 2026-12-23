@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/tphakala/ruori/internal/escape"
 )
@@ -41,11 +42,6 @@ const (
 )
 
 var placeholder = regexp.MustCompile(`\[REDACTED(?:_IP|_MAC|_EMAIL)?\]`)
-
-// invalidPort is what net/url says about a port that is no number
-// (net/url/url.go:562 and 631, Go 1.27.5). What it quotes can be the start of a
-// password that has a "/" in it. The quotes are escaped when the text is JSON.
-var invalidPort = regexp.MustCompile(`(invalid port \\*").*?(\\*" after host)`)
 
 // Redactor replaces secrets, and addresses when made with
 // [Redactor.WithAddresses]. Make one with [New]. It never changes, is safe for
@@ -98,17 +94,13 @@ func (r *Redactor) Redact(s string) string {
 	r.mustInit()
 	s = outside(s, r.hideSecrets)
 	s = hideUnparsable(s)
+	s = hideInvalidPort(s)
 	s = hideUserInfo(s)
 	if r.addresses {
 		s = outside(s, hideEmails)
 		s = outside(s, hideAddresses)
 	}
-	// Last, because an email address can take the "host" behind the port away,
-	// and a second pass would then read on to another one.
-	if !strings.Contains(s, "invalid port ") {
-		return s // ReplaceAllString copies also when nothing matches
-	}
-	return invalidPort.ReplaceAllString(s, "${1}"+hidden+"${2}")
+	return s
 }
 
 func (r *Redactor) mustInit() {
@@ -178,26 +170,39 @@ const maxEscapes = 7
 // holds no user info. Where that ends cannot be told: a "/", "#" or "@" in the
 // password can be what the parser failed on. The scheme stays.
 func hideUnparsable(s string) string {
+	return hideQuoted(s, "parse ", ": ", unparsedPart)
+}
+
+// hideInvalidPort replaces what net/url quotes as a port that is no number
+// (net/url/url.go:562 and 631, Go 1.27.5). It can be the start of a password that
+// has a "/" in it.
+func hideInvalidPort(s string) string {
+	return hideQuoted(s, "invalid port ", " after host", func(string) int { return 0 })
+}
+
+// hideQuoted replaces text that %q has quoted between before and after. from
+// returns the offset in the quoted text of what to replace, up to its end.
+func hideQuoted(s, before, after string, from func(quoted string) int) string {
 	var b strings.Builder
 	done := 0
 	for i := 0; ; {
-		at := strings.Index(s[i:], "parse ")
+		at := strings.Index(s[i:], before)
 		if at < 0 {
 			break
 		}
-		i += at + len("parse ")
+		i += at + len(before)
 		rest := strings.TrimLeft(s[i:], `\`)
 		escapes := len(s) - i - len(rest)
-		if escapes > maxEscapes || !strings.HasPrefix(rest, `"`) {
-			continue
+		if escapes > maxEscapes || escapes&(escapes+1) != 0 || !strings.HasPrefix(rest, `"`) {
+			continue // JSON writes 0, 1, 3 or 7 backslashes in front of the quote
 		}
 		i += escapes + 1
 		end := i + quoteEnd(s[i:], escapes)
-		if end < i || !strings.HasPrefix(s[end+escapes:], `": `) {
+		if end < i || !strings.HasPrefix(s[end+escapes+1:], after) {
 			continue
 		}
-		if from := i + unparsedPart(s[i:end]); from < end {
-			b.WriteString(s[done:from])
+		if start := i + from(s[i:end]); start < end {
+			b.WriteString(s[done:start])
 			b.WriteString(hidden)
 			done, i = end, end
 		}
@@ -213,7 +218,7 @@ func hideUnparsable(s string) string {
 // s starts behind the first quote. That quote has some escapes, the backslashes
 // JSON puts in front of it: 2^n-1 of them n levels deep. The quote at the end has
 // as many, a quote in the text 2^(n+1)-1, and each backslash of the text adds
-// 2^(n+1) in front of either. With fewer it ends a string around the text.
+// 2^(n+1) in front of either. With another number the string around the text ends.
 func quoteEnd(s string, escapes int) int {
 	const written = 2 // backslashes, that %q and JSON write for one
 	run := 0
@@ -223,10 +228,11 @@ func quoteEnd(s string, escapes int) int {
 			continue
 		}
 		if s[i] == '"' {
-			switch rest := run % (written * (escapes + 1)); {
-			case rest == escapes:
+			switch run % (written * (escapes + 1)) {
+			case escapes:
 				return i - escapes
-			case rest < escapes:
+			case written*escapes + 1: // a quote in the text
+			default:
 				return -1
 			}
 		}
@@ -237,24 +243,30 @@ func quoteEnd(s string, escapes int) int {
 
 // unparsedPart returns the offset of what to replace in a URL that url.Parse could
 // not read: behind the "//", or 0 when more than a scheme stands in front of it,
-// and the length of the URL when it holds no user info.
+// and the length of the URL when it holds no user info. White space and quotes in
+// front of the scheme come from a settings file.
 func unparsedPart(raw string) int {
 	start, end, ok := nextAuthority(raw, 0)
 	if !ok || !strings.Contains(raw, "@") && !notHostPort(raw[start:end]) {
 		return len(raw)
 	}
-	if scheme := strings.TrimRight(raw[:start], `/\`); strings.IndexByte(scheme, ':') != len(scheme)-1 {
+	before := strings.TrimLeft(strings.TrimRight(raw[:start], `/\`), ` "'\`)
+	if scheme, colon := strings.CutSuffix(before, ":"); before != "" && (!colon || strings.ContainsFunc(scheme, notInScheme)) {
 		return 0
 	}
 	return start
 }
 
+func notInScheme(r rune) bool {
+	return r > unicode.MaxASCII || !isAlnum(byte(r)) && !strings.ContainsRune("+-.", r)
+}
+
 // hideUserInfo replaces what stands between "//" and the last "@" before the end
 // of the authority, as net/url reads it (net/url/url.go:513, Go 1.27.5).
 //
-// An authority without an "@" that cannot be a host and a port is the start of a
-// user info with a raw "/", "?", "#" or "\" in it. Then the last "@" of the text
-// up to a space, a control character or a quote counts.
+// An authority that does not end in a host, with or without a port, is the start
+// of a user info with a raw "/", "?", "#" or "\" in it. Then the last "@" of the
+// text up to a space, a control character or a quote counts.
 func hideUserInfo(s string) string {
 	var b strings.Builder
 	done := 0
@@ -296,13 +308,47 @@ func nextAuthority(s string, i int) (start, end int, ok bool) {
 		if i == len(s) || s[i] != '/' {
 			continue
 		}
-		start = len(s) - len(strings.TrimLeft(s[i:], `/\`))
-		for end = start; end < len(s) && !endsAuthority(s[end]); {
-			end++
+		start = i + slashes(s[i:])
+		for end = start; end < len(s); {
+			n := authorityLen(s[end:])
+			if n == 0 {
+				break
+			}
+			end += n
 		}
 		return start, end, true
 	}
 	return 0, 0, false
+}
+
+// slashes returns the length of the slashes at the start of s, with the backslashes
+// in front of each.
+func slashes(s string) (end int) {
+	for i := range len(s) {
+		switch s[i] {
+		case '/':
+			end = i + 1
+		case '\\':
+		default:
+			return end
+		}
+	}
+	return end
+}
+
+// authorityLen returns the length of the character at the start of s, which JSON
+// can write as \uXXXX, or 0 when it ends an authority.
+func authorityLen(s string) int {
+	const escape = len(`\u0000`)
+	if len(s) >= escape && strings.HasPrefix(s, `\u`) {
+		if r, err := strconv.ParseUint(s[len(`\u`):escape], 16, 16); err == nil && (r > unicode.MaxASCII || !endsAuthority(byte(r))) {
+			return escape
+		}
+	}
+	if endsAuthority(s[0]) {
+		return 0
+	}
+	return 1
 }
 
 // pastAuthority is the text read past an authority that cannot be a host and a
@@ -314,11 +360,9 @@ type pastAuthority struct{ end, at int }
 // authority s[start:end], or of what a raw "/", "?", "#" or "\" in a password has
 // split off it. Without a user info the offset is not behind start.
 func (p *pastAuthority) userInfoEnd(s string, start, end int) int {
-	if at := strings.LastIndexByte(s[start:end], '@'); at >= 0 {
-		return start + at
-	}
-	if !notHostPort(s[start:end]) {
-		return start
+	at := start + strings.LastIndexByte(s[start:end], '@')
+	if !notHostPort(s[at+1 : end]) {
+		return at
 	}
 	if start >= p.end {
 		for p.end = end; p.end < len(s) && !endsText(s[p.end]); {

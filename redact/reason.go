@@ -87,13 +87,15 @@ var reasons = []struct {
 // timedOut reports whether a net.Error of the chain has Timeout. The first one,
 // often a *url.Error, does not ask what is wrapped below its cause.
 func timedOut(err error) bool {
-	for {
+	const most = 100 // of them in one chain; an As method can make up more
+	for range most {
 		e, ok := errors.AsType[net.Error](err)
 		if !ok || e.Timeout() {
 			return ok
 		}
-		err = errors.Unwrap(e)
+		err = fence.Inspectable(errors.Unwrap(e)) // a nil pointer can stand below e
 	}
+	return false
 }
 
 // matches reports whether an error is one of the targets.
