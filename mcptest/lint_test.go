@@ -1,6 +1,7 @@
 package mcptest_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -20,8 +21,9 @@ func str(description string) map[string]any {
 	return m
 }
 
+// obj returns an object schema that takes no other properties.
 func obj(props map[string]any) map[string]any {
-	return map[string]any{"type": "object", "properties": props}
+	return map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 }
 
 // described returns a property schema with a description around m.
@@ -316,7 +318,9 @@ func TestLintRules(t *testing.T) {
 		{
 			"root-level items schema",
 			mutated(func(c *clean) {
-				c.read.InputSchema = map[string]any{"type": "array", "items": obj(map[string]any{"name": str("")})}
+				c.read.InputSchema = map[string]any{
+					"type": "array", "items": obj(map[string]any{"name": str("")}), "additionalProperties": false,
+				}
 			}),
 			[]string{"list_vlans/input-schema"},
 			"\"/items/properties/name\"",
@@ -394,8 +398,9 @@ func TestLintRules(t *testing.T) {
 			"a property that only references a definition needs its own description",
 			mutated(func(c *clean) {
 				c.read.InputSchema = map[string]any{
-					"type":       "object",
-					"properties": map[string]any{"home": map[string]any{"$ref": "#/$defs/Address"}},
+					"type":                 "object",
+					"properties":           map[string]any{"home": map[string]any{"$ref": "#/$defs/Address"}},
+					"additionalProperties": false,
 					"$defs": map[string]any{"Address": described(obj(map[string]any{
 						"street": str("Street name."),
 					}))},
@@ -450,6 +455,97 @@ func TestLintRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+// openInputs returns the places the open-input findings of a tool with this input
+// schema name. Its output schema is open, which is no finding.
+func openInputs(schema any) []string {
+	tool := newClean().read
+	tool.InputSchema = schema
+	tool.OutputSchema = json.RawMessage(`{"type":"object","properties":{}}`)
+	var places []string
+	for _, f := range mcptest.Lint([]*mcp.Tool{tool}, mcptest.InputDescriptions(mcptest.DescriptionsOff)) {
+		if place, _, ok := strings.Cut(f.Message, " does not say"); ok && f.Rule == mcptest.RuleOpenInput {
+			places = append(places, place)
+		}
+	}
+	return places
+}
+
+func TestLintOpenInput(t *testing.T) {
+	const root = "the input schema"
+	tests := []struct {
+		name, schema string
+		want         []string
+	}{
+		{"no properties", `{"type":"object"}`, []string{root}},
+		{"properties", `{"properties":{"a":{}}}`, []string{root}},
+		{"null, which is no schema", `{"additionalProperties":null}`, []string{root}},
+		{"false", `{"properties":{"a":{}},"additionalProperties":false}`, nil},
+		{"true", `{"properties":{"a":{}},"additionalProperties":true}`, nil},
+		{"unevaluatedProperties", `{"allOf":[{"properties":{"a":{}}}],"unevaluatedProperties":false}`, nil},
+		{"a branch that says it", `{"properties":{"a":{}},"allOf":[{"additionalProperties":false}]}`, nil},
+		{"a reference", `{"$ref":"#/$defs/a/b","properties":{"c":{}}}`, nil},
+		{
+			"the older and the dynamic references",
+			`{"properties":{"a":{"$recursiveRef":"#","properties":{}},"b":{"$dynamicRef":"#x","properties":{}}},"additionalProperties":false}`,
+			nil,
+		},
+		{
+			"values below the root", `{
+				"properties": {
+					"any": {}, "object": {"type":"object"},
+					"closed": {"properties":{"a":{}},"additionalProperties":false},
+					"branch": {"oneOf":[{"properties":{"a":{}}},{"properties":{"b":{}}}]},
+					"list": {"items":{"properties":{"a":{}}}},
+					"map": {"additionalProperties":{"properties":{"a":{}}}},
+					"named": {"$ref":"#/$defs/D"}
+				},
+				"additionalProperties": false,
+				"$defs": {"D":{"properties":{"a":{}}}}
+			}`,
+			[]string{`"/$defs/D"`, `"/properties/branch"`, `"/properties/list/items"`, `"/properties/map/additionalProperties"`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := openInputs(json.RawMessage(tt.schema)); !slices.Equal(got, tt.want) {
+				t.Fatalf("open values = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The schemas go-sdk derives say what happens to other properties, except the one
+// for an input of type any.
+func TestLintOpenInputOfDerivedSchemas(t *testing.T) {
+	type item struct {
+		Name string `json:"name"`
+	}
+	type nested struct {
+		One  item            `json:"one"`
+		Ptr  *item           `json:"ptr"`
+		List []item          `json:"list"`
+		Map  map[string]item `json:"map"`
+		Any  any             `json:"any"`
+		Open map[string]any  `json:"open"`
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "derived", Version: "v0"}, nil)
+	addDerived[nested](s, "struct")
+	addDerived[struct{}](s, "empty")
+	addDerived[map[string]any](s, "map")
+	addDerived[any](s, "any")
+	for _, tool := range mcptest.ListTools(t, s) {
+		if got := openInputs(tool.InputSchema); (len(got) != 0) != (tool.Name == "any") {
+			t.Errorf("open values of %s = %q", tool.Name, got)
+		}
+	}
+}
+
+func addDerived[In any](s *mcp.Server, name string) {
+	mcp.AddTool(s, &mcp.Tool{Name: name}, func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, any, error) {
+		return nil, nil, nil
+	})
 }
 
 func TestLintOptions(t *testing.T) {

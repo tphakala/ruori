@@ -16,7 +16,7 @@ func ExampleLint() {
 			Name:        "list_hosts",
 			Description: "Lists the hosts in a space, with their names, addresses and status.",
 			Annotations: &mcp.ToolAnnotations{Title: "Hosts in a space", ReadOnlyHint: true, OpenWorldHint: new(true)},
-			InputSchema: map[string]any{"type": "object"},
+			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
 		},
 		{
 			Name:        "delete_host",
@@ -30,6 +30,7 @@ func ExampleLint() {
 	}
 	// Output:
 	// delete_host: destructive-warning: description must contain one of "destructive", "cannot be undone", "irreversible", "permanent"
+	// delete_host: open-input: the input schema does not say what happens to a property it does not list: it has neither additionalProperties nor unevaluatedProperties
 }
 
 func ExampleSchemaProperties() {
@@ -57,6 +58,7 @@ func ExampleSchemaProperties() {
 			"anyOf": []any{map[string]any{
 				"properties": map[string]any{"name": map[string]any{"type": "string", "description": "Host name"}},
 			}},
+			"unevaluatedProperties": false,
 		},
 	}}
 	for _, f := range mcptest.Lint(tools, endsWithPeriod) {

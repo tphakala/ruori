@@ -25,6 +25,7 @@ const (
 	RuleDestructiveName    = "destructive-name"
 	RuleDestructiveWarning = "destructive-warning"
 	RuleInputSchema        = "input-schema"
+	RuleOpenInput          = "open-input"
 	RuleOutputSchema       = "output-schema"
 	RuleEnumLeak           = "enum-leak"
 	RuleSiblingMention     = "sibling-mention"
@@ -298,7 +299,9 @@ func checkDestructiveWarning(c *collector, t *mcp.Tool, cfg *config) {
 }
 
 func checkSchemas(c *collector, t *mcp.Tool, cfg *config) {
-	checkSchema(c, RuleInputSchema, "input", t.InputSchema, cfg.inputDepth, true)
+	if root := checkSchema(c, RuleInputSchema, "input", t.InputSchema, cfg.inputDepth, true); root != nil {
+		checkOpenInput(c, root)
+	}
 	switch cfg.outputSchema {
 	case SchemaForbidden:
 		// A schema that cannot be read still exists, so it is not absent.
@@ -313,18 +316,19 @@ func checkSchemas(c *collector, t *mcp.Tool, cfg *config) {
 }
 
 // checkSchema checks one schema: that it exists (when required), that its
-// properties are described to the given depth, and that it has no enum= leak.
-func checkSchema(c *collector, rule, kind string, schema any, depth DescriptionDepth, required bool) {
+// properties are described to the given depth, and that it has no enum= leak. It
+// returns the schema's root, or nil when there is none or it cannot be read.
+func checkSchema(c *collector, rule, kind string, schema any, depth DescriptionDepth, required bool) map[string]any {
 	node, present, err := readSchema(schema)
 	switch {
 	case err != nil:
 		c.add(rule, "cannot read the %s schema: %v", kind, err)
-		return
+		return nil
 	case !present:
 		if required {
 			c.add(rule, "tool has no %s schema", kind)
 		}
-		return
+		return nil
 	}
 	for p := range walkProperties(node.value, depth) {
 		if !p.covered && !isFalseSchema(p.schema) {
@@ -333,6 +337,22 @@ func checkSchema(c *collector, rule, kind string, schema any, depth DescriptionD
 	}
 	if strings.Contains(node.json, "enum=") {
 		c.add(RuleEnumLeak, "the %s schema contains \"enum=\"; a description lists the enum values by hand", kind)
+	}
+	return node.value
+}
+
+// checkOpenInput reports each object value of the input schema at root that does
+// not say what happens to a property it does not list. go-sdk then passes the call
+// on, and decoding the arguments into a struct drops the property, so a misspelled
+// filter or an invented "dry_run" is lost without an error.
+func checkOpenInput(c *collector, root map[string]any) {
+	for _, ptr := range openObjects(root) {
+		where := "the input schema"
+		if ptr != "" {
+			where = strconv.Quote(ptr)
+		}
+		c.add(RuleOpenInput, "%s does not say what happens to a property it does not list: "+
+			"it has neither additionalProperties nor unevaluatedProperties", where)
 	}
 }
 
