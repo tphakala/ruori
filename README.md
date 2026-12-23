@@ -17,7 +17,7 @@ The project is pre-release. Packages and release targets are listed below; the f
 | `serve` | stdio, streamable HTTP and unix socket runners | v0.3.0 |
 | `envconfig` | Environment settings and `_FILE` secrets, with every problem reported at once and no value in an error | v0.3.0 |
 | `redact` | Secrets, URL user info and addresses kept out of logs and tool results, and errors described in fixed text | v0.4.0 |
-| `doctor` | Probe runner and generic network probes | v0.4.0 |
+| `doctor` | Preflight checks: a runner for a server's own probes, probes for DNS, TCP and TLS, and a report for a terminal or a tool | v0.4.0 |
 | `httpretry` | Retrying, rate-limited `http.RoundTripper` | v0.5.0 |
 
 ## Usage
@@ -139,6 +139,28 @@ data := fence.MustNew("inventory", "").WithTransform(secrets.Redact) // use this
 ```
 
 It finds the exact value of a secret, the escaped and encoded forms these errors and logs give it, and the user info of URLs. The handlers of `log/slog` do not pass the name of a log group to `ReplaceAttr`, so keep group names fixed text. `redact.Reason(err)` describes a network error in fixed text such as `connection refused`, without any text of the error, so a tool can return it: `fence.Refuse("inventory: " + redact.Reason(err))`. A server that logs in with HTTP Basic also passes `user + ":" + password`, the text whose base64 the header holds, but only when a password is set. A `Redactor` finds only what it was given; `docs/design/redact.md` lists what it does not find.
+
+`doctor` checks what the server depends on, for a `doctor` command or a tool. The probes run at the same time, except that one waits for those it needs and is skipped unless they pass or warn:
+
+```go
+report := doctor.Run(ctx,
+	doctor.Probe{Name: "dns", Run: doctor.DNS(cfg.Host)},
+	doctor.Probe{Name: "tcp", Needs: []string{"dns"}, Run: doctor.TCP(cfg.Addr)},
+	doctor.Probe{Name: "tls", Needs: []string{"tcp"}, Run: doctor.TLS(cfg.Addr, tlsConfig)},
+	doctor.Probe{Name: "credentials", Needs: []string{"tls"}, Run: func(ctx context.Context) (doctor.Status, string) {
+		if err := client.Ping(ctx); err != nil {
+			return doctor.Fail, redact.Reason(err)
+		}
+		return doctor.Pass, "token accepted"
+	}},
+)
+fmt.Println(report)
+if !report.OK() {
+	os.Exit(1)
+}
+```
+
+It prints each result, such as `[PASS] tls: TLS 1.3, certificate expires 2027-03-01`, and the counts. A report is also a list that marshals to JSON, for a tool that returns it through the fence. Each probe has 10 seconds unless it sets a `Timeout`. The network probes connect directly, so leave them out when the server's client uses a proxy. `ExampleRun` is a runnable version without the network.
 
 ## Requirements
 
