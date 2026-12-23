@@ -15,7 +15,8 @@
 //     running calls before they stop.
 //   - redact: secrets, URL user info and addresses kept out of logs and tool
 //     results, and errors described in fixed text.
+//   - doctor: a runner for preflight checks, with probes for DNS, TCP and TLS.
 //
-// Later releases are planned to add doctor and httpretry.
+// Later releases are planned to add httpretry.
 // The plan, package list and release order are in docs/plan.md.
 package ruori

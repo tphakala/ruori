@@ -179,10 +179,10 @@ linters:
       # (missing ReadHeaderTimeout) are emitted below a medium confidence floor,
       # and both matter for anything that holds credentials or serves HTTP.
       #
-      # Do NOT read this as full InsecureSkipVerify coverage. gosec detects G402
-      # only in composite-literal form, tls.Config{InsecureSkipVerify: x}. The
-      # assignment form, c.InsecureSkipVerify = x, produces no finding, so a
-      # skip-verify path written that way has to be caught in review.
+      # Do NOT read this as full InsecureSkipVerify coverage. G402 finds the
+      # usual forms, a composite literal and c.InsecureSkipVerify = x, but not
+      # every way to set the field (golangci-lint 2.16.0), so a skip-verify path
+      # still has to be caught in review.
       #
       # Exclude specific rule IDs with a written reason instead of a floor.
       excludes:
