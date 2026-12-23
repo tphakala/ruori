@@ -43,9 +43,13 @@ const (
 var placeholder = regexp.MustCompile(`\[REDACTED(?:_IP|_MAC|_EMAIL)?\]`)
 
 // unparsable is what url.Parse says about a URL it cannot read, up to the reason:
-// the text in front of the "//" and with it, what follows, and the end of the
-// quote. The quotes and the slashes are escaped when the text is JSON.
-var unparsable = regexp.MustCompile(`(parse \\*"(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:\\*/){2})((?:[^"\\]|\\.)*?)(\\*": )`)
+// the quote with the text up to the "//", what follows, and the end of the quote.
+// The URL is quoted with %q (net/url/url.go:40, Go 1.27.5). The second pattern is
+// for the same text in a JSON string, where each quote and backslash is escaped.
+var unparsable = []*regexp.Regexp{
+	regexp.MustCompile(`(parse "[^"/]*//)((?:[^"\\]|\\.)*)(": )`),
+	regexp.MustCompile(`(parse \\"[^"/]*/\\?/)((?:[^"\\]|\\[^"\\]|\\\\(?:\\["\\]|[^"\\]))*)(\\": )`),
+}
 
 // invalidPort is what net/url says about a port that is no number
 // (net/url/url.go:562 and 631, Go 1.27.5). What it quotes can be the start of a
@@ -181,14 +185,17 @@ func hideUnparsable(s string) string {
 	if !strings.Contains(s, "parse ") {
 		return s // ReplaceAllStringFunc copies also when nothing matches
 	}
-	return unparsable.ReplaceAllStringFunc(s, func(text string) string {
-		start, end, _ := nextAuthority(text, 0)
-		part := unparsable.FindStringSubmatch(text)
-		if !strings.Contains(part[2], "@") && !notHostPort(text[start:end]) {
-			return text
-		}
-		return part[1] + hidden + part[3]
-	})
+	for _, form := range unparsable {
+		s = form.ReplaceAllStringFunc(s, func(text string) string {
+			start, end, _ := nextAuthority(text, 0)
+			part := form.FindStringSubmatch(text)
+			if !strings.Contains(part[2], "@") && !notHostPort(text[start:end]) {
+				return text
+			}
+			return part[1] + hidden + part[3]
+		})
+	}
+	return s
 }
 
 // hideUserInfo replaces what stands between "//" and the last "@" before the end
@@ -223,7 +230,8 @@ func hideUserInfo(s string) string {
 }
 
 // nextAuthority returns where the authority behind the next "//" in s[i:] starts
-// and ends. The slashes may be escaped as in the JSON text `https:\/\/`.
+// and ends. The slashes may be escaped as in the JSON text `https:\/\/`. More of
+// them are read over: net/http quotes "https:///user:pw@host" in its error.
 func nextAuthority(s string, i int) (start, end int, ok bool) {
 	for i < len(s) {
 		slash := strings.IndexByte(s[i:], '/')
@@ -237,7 +245,7 @@ func nextAuthority(s string, i int) (start, end int, ok bool) {
 		if i == len(s) || s[i] != '/' {
 			continue
 		}
-		start = i + 1
+		start = len(s) - len(strings.TrimLeft(s[i:], `/\`))
 		for end = start; end < len(s) && !endsAuthority(s[end]); {
 			end++
 		}

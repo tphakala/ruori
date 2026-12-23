@@ -62,7 +62,7 @@ Everything between `//` and the last `@` of the authority is replaced, with or w
 - The authority ends at `/`, `\`, `?`, `#`, a space, an ASCII control character, `"`, `<`, `>` or a backquote. So the `@` in a path or a query of `https://host:8080/users/a@b` stays, and so does one in the next value of a JSON text.
 - A generated password can hold a raw `/`, `\`, `?` or `#`, which ends the authority in front of the `@`. It is recognized when the authority has no `@` and cannot be a host and a port: what follows its first `:` outside `[...]` is not empty and no number. Then everything up to the last `@` before a space, a control character, `"`, `<`, `>` or a backquote is replaced. A broken URL of that kind with an `@` in its query loses more than its user info.
 - In a URL that `url.Parse` could not read, nothing tells where the user info ends: a `/`, `#`, `@` or space in the password can be what it failed on, and it cuts the URL at a `#`. So in its error, `parse "postgres://...": reason`, everything behind the `//` is replaced, unless the URL has no `@` and starts with a host, with or without a port. The scheme and the reason stay. The reason `invalid port "..." after host` quotes the start of the password again, so what stands between those quotes is replaced too. Both are also found in JSON, where the quotes are escaped.
-- The slashes can be written as `\/\/`, as PHP does in JSON.
+- The slashes can be written as `\/\/`, as PHP does in JSON. More than two are read over, because `net/http` quotes a URL without a host, such as `https:///user:password@host`, in its error.
 - A scheme is not needed.
 
 ### Addresses
@@ -78,7 +78,7 @@ Everything between `//` and the last `@` of the authority is replaced, with or w
 - An escaped line break, tab or `\u003e` in front of an address is not a letter in front of it, so the text of a quoted answer is covered.
 - A version of four numbers without a `v` is an IPv4 address. `a::b` is an IPv6 address.
 - A zone and a prefix length stay in the text.
-- A label of hexadecimal digits and `:` in front of a MAC address stays, as in `vlan:20:`. An IPv6 address written with all eight groups behind such a label reads as nine, so its last one stays.
+- An IPv6 address of all eight groups, or a MAC address of eight pairs, behind a label of hexadecimal digits and `:` reads as nine groups, so its last one stays.
 
 Percent-encoded text, such as the query of the URL in the text of a `*url.Error`:
 

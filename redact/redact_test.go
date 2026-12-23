@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -140,7 +141,12 @@ func TestRedactUserInfo(t *testing.T) {
 		{"https://db.example.com:8080/p?mail=a@example.com", "https://db.example.com:8080/p?mail=a@example.com"},
 		{"https://db.example.com:/p?mail=a@example.com", "https://db.example.com:/p?mail=a@example.com"},
 		{"https://db.example.com/users/a@example.com", "https://db.example.com/users/a@example.com"},
+		// A URL without a host parses, and net/http quotes it.
+		{`Get "https:///user:pw@h/a": http: no Host in request URL`, `Get "https:///[REDACTED]@h/a": http: no Host in request URL`},
+		{`"https:\/\/\/user:pw@h" ////user@h`, `"https:\/\/\/[REDACTED]@h" ////[REDACTED]@h`},
+		{"file:///etc/a@b file:///C:/a@b /// a@b", "file:///etc/a@b file:///C:/a@b /// a@b"},
 		// A URL that url.Parse cannot read, and other texts of that form.
+		{`{"e":"parse \"x:\/\/a:pw\": y"}`, `{"e":"parse \"x:\/\/[REDACTED]\": y"}`},
 		{`parse "https://tok en@h/a": net/url: invalid userinfo`, `parse "https://[REDACTED]": net/url: invalid userinfo`},
 		{`parse "http://local host/a": invalid character " " in host name`, `parse "http://local host/a": invalid character " " in host name`},
 		{`parse "https://h:80/%zz": x, parse "https://[::1]:80/%zz": x`, `parse "https://h:80/%zz": x, parse "https://[::1]:80/%zz": x`},
@@ -162,22 +168,27 @@ func TestRedactUserInfo(t *testing.T) {
 // later version of Go fails the test.
 func TestRedactURLThatDoesNotParse(t *testing.T) {
 	t.Parallel()
-	for _, middle := range []string{"/", "?", "#", "[", "]", "\\", "%", " ", "\n", `"`, "<", ">", "`", "/x@", "@x:y/", "@x:y#", "/x@y#", "#x@"} {
-		raw := "postgres://svc:Pa55" + middle + "w0rd@db.example.com/app"
-		_, err := url.Parse(raw)
-		if err == nil {
-			t.Errorf("url.Parse took %q", raw)
-			continue
-		}
-		text := err.Error()
-		inJSON, err := json.Marshal(text)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for in, start := range map[string]string{text: `parse "postgres://[REDACTED]": `, string(inJSON): `"parse \"postgres://[REDACTED]\": `} {
-			got := redact.New().Redact(in)
-			if !strings.HasPrefix(got, start) || len(got) == len(start) || strings.Contains(got, "Pa55") || strings.Contains(got, "w0rd") {
-				t.Errorf("Redact(%s) = %s, want %s and the reason", in, got, start)
+	parts := []string{"/", "?", "#", "[", "]", "\\", "%", " ", "\n", `"`, `": `, `\": `, "<", ">", "`", "/x@", "@x:y/", "@x:y#", "/x@y#", "#x@"}
+	for _, part := range parts {
+		for _, scheme := range []string{"postgres:", " postgres:", "\tpostgres:"} { // white space from a settings file
+			_, err := url.Parse(scheme + "//svc:Pa55" + part + "w0rd@db.example.com/app")
+			if err == nil {
+				t.Errorf("url.Parse took a password with %q", part)
+				continue
+			}
+			inJSON, jsonErr := json.Marshal(err.Error())
+			if jsonErr != nil {
+				t.Fatal(jsonErr)
+			}
+			quoted := strings.Trim(strconv.Quote(scheme), `"`) + "//[REDACTED]"
+			for in, start := range map[string]string{
+				err.Error():    `parse "` + quoted + `": `,
+				string(inJSON): `"parse \"` + strings.ReplaceAll(quoted, `\`, `\\`) + `\": `,
+			} {
+				got := redact.New().Redact(in)
+				if !strings.HasPrefix(got, start) || len(got) == len(start) || strings.Contains(got, "Pa55") || strings.Contains(got, "w0rd") {
+					t.Errorf("Redact(%s) = %s, want %s and the reason", in, got, start)
+				}
 			}
 		}
 	}
@@ -343,6 +354,7 @@ func FuzzRedact(f *testing.F) {
 	f.Add(`//h[a%40b.cc:ba\/\/@`, []byte{}, "", "")
 	f.Add("1:2:3:4:5:6:7::00-00-5e-00-53-01", []byte{}, "", "")
 	f.Add(`parse "x://a:b//c:d": invalid port ":b" after host parse \"x://a:b\": invalid port`, []byte{}, "", "")
+	f.Add(`parse " x://a:b\": c@d": y parse \" x:\/\/a:b\\\": c@d\": z" parse "\"//a:b": `, []byte{}, "x", `\"`)
 	f.Add(`parse "x://a:P@x:ss/w": y, parse \"x://a:b\": z" parse "//192.0.2.1:8": a@b.cc": `, []byte{}, "x:", "a:b")
 	f.Add(`parse "x://svc:ab/cd+ef@db.example.com/app": invalid port ":ab" after host`, []byte{}, "hunter2", "port")
 	f.Add("x://a:b//c:d?e@f//[::1]:80//x:y#@z \\\":a\\\" after host", []byte{}, "80", ":")
