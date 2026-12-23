@@ -81,14 +81,20 @@ Schemas go-sdk generates from Go types inline shared types, so their properties 
 
 ## Open input objects
 
-A schema that lists properties and says nothing about others accepts any name. go-sdk then passes the call on, and drops the property when it decodes the arguments into the handler's input type. So a model that invents `dry_run` on a delete tool gets a real delete, and one that misspells a filter deletes, or lists, without the filter. The `open-input` rule asks every tool to decide, read tools too.
+A schema that lists properties and says nothing about others accepts any name. go-sdk then passes the call on, and a property that the handler's input type has no place for is lost when the arguments are decoded. So a model that invents `dry_run` on a delete tool gets a real delete, and one that misspells a filter deletes, or lists, without the filter. The `open-input` rule asks every tool to decide, read tools too.
 
-A value passes when a schema of its in-place group (see Schema walk) has `additionalProperties` or `unevaluatedProperties`, whatever its value. `false` makes the SDK refuse the call and name the property. `true`, or a schema, says that the tool reads other names. So the rule needs no option. JSON `null` does not count, because it is no schema.
+A value passes when a schema of its in-place group (see Schema walk) has `additionalProperties` or `unevaluatedProperties`, whatever its value. `true`, or a schema, says that the tool reads other names. So the rule needs no option. JSON `null` does not count, because it is no schema.
 
 - The root always needs it. The arguments of a call are an object, so `{"type": "object"}` on a tool without parameters drops an invented argument in the same way.
 - Below the root, only a value whose group has `properties` needs it. A field that takes anything, `{}` or `{"type": "object"}`, is left alone.
 - A group with a `$ref`, `$dynamicRef` or `$recursiveRef` is left alone, because the walk does not follow it. A definition is checked where it is defined.
 - `InputDescriptions` does not change the rule: it reads the whole input schema at every depth. Output schemas are not checked.
+
+`false` refuses the other names. Three things decide whether it does what the author wants:
+
+- `additionalProperties` knows only the `properties` and `patternProperties` next to it. Next to an `anyOf` whose branches list properties, `false` refuses those properties too. `unevaluatedProperties` knows the ones of the branches, so it is the keyword for such a schema.
+- Two schemas can both have to hold for one nested object, for example one under `properties` and one under a `then`. `false` in one of them refuses a name that only the other one lists.
+- go-sdk checks the arguments of a tool added with `mcp.AddTool`, which `policy.AddTool` uses. A handler added with `Server.AddTool` checks them itself (go-sdk v1.9.1 `mcp/server.go:329-330`). Without that, `false` is only a hint to the client.
 
 The message names the value by its JSON Pointer, `"/properties/filter/items"`, or as `the input schema` for the root, whose pointer is empty.
 
@@ -144,7 +150,7 @@ The form is a JSON array sorted by name. Each element has these keys in this ord
 - `AssertTools` lints what the server lists. A server built with a policy that hides tools is linted on the exposed subset only; build it with a policy that exposes every tool (every class, custom ones included, every toolset, empty allow and deny lists), or lint the full registered set with `Lint`. `ExpectNames` checks the listed names against a given set.
 - Tool names are not checked: go-sdk v1.9.1 only logs an invalid name at registration (`mcp/server.go:339-341`), and a name's style is a house rule (`Check`).
 - Schemas are checked for descriptions, the `enum=` leak and open input objects, not for validity.
-- The `open-input` rule reads each in-place group by itself. A schema that only narrows an object described elsewhere, in `contains` or under a property in a `then` or `allOf` branch, is a finding too; `"additionalProperties": true` there is right and changes nothing. A definition that an `allOf` combines with others and that the combining schema closes with `unevaluatedProperties` is a finding that cannot be answered that way, because `true` in the definition would undo the closing. Such a tool filters the result of `Lint`.
+- The `open-input` rule reads each in-place group by itself. A schema that only narrows an object described elsewhere, in `contains` or under a property in a `then` or `allOf` branch, is a finding too; `"additionalProperties": true` answers it and changes nothing. A definition that an `allOf` combines with others and that the combining schema closes with `unevaluatedProperties` is a finding that cannot be answered that way, because `true` in the definition would undo the closing. Such a tool filters the result of `Lint`.
 - In a group whose branches differ, one branch that says it is enough for the rule.
 - `$ref` is not followed (see Schema walk). A property that only references a definition needs its own description, and at `DescriptionsTopLevel` a root whose properties come only through `$ref`, such as a `oneOf` of `$ref` branches, checks nothing; `DescriptionsAll` checks the definitions.
 - A group member that reuses a property name with a different meaning inherits the other member's description.

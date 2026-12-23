@@ -352,7 +352,7 @@ func checkOpenInput(c *collector, root map[string]any) {
 			where = strconv.Quote(ptr)
 		}
 		c.add(RuleOpenInput, "%s does not say what happens to a property it does not list: "+
-			"set additionalProperties to false, or to true if the tool reads other names", where)
+			"it has neither additionalProperties nor unevaluatedProperties", where)
 	}
 }
 

@@ -22,7 +22,7 @@ func ExampleLint() {
 			Name:        "delete_host",
 			Description: "Deletes a host by name and releases its address in the address plan.",
 			Annotations: &mcp.ToolAnnotations{Title: "Delete a host", DestructiveHint: new(true), OpenWorldHint: new(true)},
-			InputSchema: map[string]any{"type": "object", "additionalProperties": false},
+			InputSchema: map[string]any{"type": "object"},
 		},
 	}
 	for _, f := range mcptest.Lint(tools) {
@@ -30,6 +30,7 @@ func ExampleLint() {
 	}
 	// Output:
 	// delete_host: destructive-warning: description must contain one of "destructive", "cannot be undone", "irreversible", "permanent"
+	// delete_host: open-input: the input schema does not say what happens to a property it does not list: it has neither additionalProperties nor unevaluatedProperties
 }
 
 func ExampleSchemaProperties() {
@@ -52,12 +53,12 @@ func ExampleSchemaProperties() {
 		Description: "Lists the hosts in a space, with their names, addresses and status.",
 		Annotations: &mcp.ToolAnnotations{Title: "Hosts in a space", ReadOnlyHint: true, OpenWorldHint: new(true)},
 		InputSchema: map[string]any{
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties":           map[string]any{"space": map[string]any{"type": "string", "description": "Space to list."}},
+			"type":       "object",
+			"properties": map[string]any{"space": map[string]any{"type": "string", "description": "Space to list."}},
 			"anyOf": []any{map[string]any{
 				"properties": map[string]any{"name": map[string]any{"type": "string", "description": "Host name"}},
 			}},
+			"unevaluatedProperties": false,
 		},
 	}}
 	for _, f := range mcptest.Lint(tools, endsWithPeriod) {
