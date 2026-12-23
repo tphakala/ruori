@@ -41,6 +41,9 @@ var ranges = [][2]rune{
 // characters and the tag characters. The two properties cover the variation
 // selectors and the letters that draw as nothing, such as U+3164.
 func Needed(r rune) bool {
+	if r < utf8.RuneSelf {
+		return r < ' ' || r == del // the controls; most text is ASCII
+	}
 	if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
 		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
 		return true
@@ -68,8 +71,6 @@ func JSON(b []byte) []byte {
 	for i < len(b) {
 		r, size := utf8.DecodeRune(b[i:])
 		switch {
-		case r < utf8.RuneSelf && r != del:
-			out = append(out, b[i])
 		case r == utf8.RuneError && size == 1:
 			out = appendEscape(out, utf8.RuneError)
 		case Needed(r):

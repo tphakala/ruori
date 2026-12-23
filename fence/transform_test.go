@@ -31,7 +31,7 @@ func TestTransformCannotBreakTheFence(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := fence.MustNew("svc", "").WithTransform(func(string) string { return out })
-			want := strings.ToValidUTF8(out, "\ufffd")
+			want := roundTrip(t, out)
 			decodeBody(t, checkFence(t, mustJSON(f, map[string]string{"k": "v"})), map[string]any{want: want})
 		})
 	}

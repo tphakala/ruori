@@ -84,8 +84,10 @@ func (f *Fence) Fit[T any](budget int, items []T, build func(prefix []T) any) (t
 func (f *Fence) FitString(budget int, s string, build func(cut string, cutBytes int) any) (text string, cutBytes int, err error) {
 	f.mustInit()
 	if f.transform != nil {
-		// As json.Marshal reads s: each invalid byte is U+FFFD.
-		s = f.transform(string([]rune(s)))
+		if !utf8.ValidString(s) {
+			s = string([]rune(s)) // as json.Marshal reads s: each invalid byte is U+FFFD
+		}
+		s = f.transform(s)
 	}
 	candidate := func(k int) any {
 		if k == len(s) {
