@@ -88,7 +88,7 @@ func TestTransform(t *testing.T) {
 	several := plain.WithTransform(func(s string) string { return token.ReplaceAllString(exact.Replace(s), "[token]") })
 	for in, want := range map[string]string{
 		key:                                    "[key]",
-		`{"pin":4711,"password":"p\u003c\"w"}`: `{"pin":[PIN],"password":"[R]"}`,
+		`{"pin":4711,"name":"p\u003c\"w"}`:     `{"pin":[PIN],"name":"[R]"}`,
 		`{"a":"tok_ab\/cd","b":"tok_\u0061b"}`: `{"a":"[token]","b":"[token]"}`,
 		`svc\n p<"w`:                           `[user]\n [R]`,
 	} {
@@ -103,10 +103,10 @@ func TestTransform(t *testing.T) {
 func TestTransformOfJSONThatIsCut(t *testing.T) {
 	f := fence.MustNew("svc", "").WithTransform(redact)
 	const (
-		upToSecret = `{"error":"p\u003c\"w`
-		reply      = upToSecret + `\n\u003cb\u003e \\ \/"}`
+		start = `{"error":"p\u003c\"w`
+		reply = start + `\n\u003cb\u003e \\ \/"}`
 	)
-	for n := len(upToSecret); n <= len(reply); n++ {
+	for n := len(start); n <= len(reply); n++ {
 		if got := f.Transform("HTTP 400: " + reply[:n]); !strings.HasPrefix(got, `HTTP 400: {"error":"[R]`) {
 			t.Errorf("Transform with the first %d bytes of the reply = %q", n, got)
 		}

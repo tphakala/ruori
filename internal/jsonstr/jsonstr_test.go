@@ -101,7 +101,8 @@ func changed(v any, fn func(string) string) any {
 var inString = regexp.MustCompile(`(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))+`)
 
 // byRegexp is MapEscaped with a regular expression, which is short and slow.
-func byRegexp(s string, fn func(string) string) string {
+func byRegexp(tb testing.TB, s string, fn func(string) string) string {
+	tb.Helper()
 	return inString.ReplaceAllStringFunc(s, func(part string) string {
 		var text string
 		if !strings.Contains(part, `\`) || json.Unmarshal([]byte(`"`+part+`"`), &text) != nil || fn(text) == text {
@@ -110,7 +111,9 @@ func byRegexp(s string, fn func(string) string) string {
 		var b strings.Builder
 		e := json.NewEncoder(&b)
 		e.SetEscapeHTML(false)
-		_ = e.Encode(fn(text))
+		if err := e.Encode(fn(text)); err != nil {
+			tb.Fatal(err)
+		}
 		return b.String()[1 : b.Len()-2] // without the quotes and the line break
 	})
 }
@@ -122,7 +125,7 @@ func FuzzMap(f *testing.F) {
 	f.Add([]byte("[\"\xff\", \"\\\\\"]"))
 	f.Add([]byte("C:\\Share\\u003c \\\n5\" \\u00"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if got, want := jsonstr.MapEscaped(string(b), mark), byRegexp(string(b), mark); got != want {
+		if got, want := jsonstr.MapEscaped(string(b), mark), byRegexp(t, string(b), mark); got != want {
 			t.Fatalf("MapEscaped(%q) = %q, want %q", b, got, want)
 		}
 		var v any
