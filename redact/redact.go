@@ -1,0 +1,355 @@
+// Package redact keeps credentials out of logs, errors and tool results.
+//
+// A [Redactor] replaces the secrets it was made with, the user info of URLs
+// and, when asked, addresses. [Redactor.Redact] does it for one text, for example
+// as the transform of a fence, and [Redactor.ReplaceAttr] for the attributes a
+// handler of log/slog writes. [Reason] describes an error in fixed text, without
+// any of its own.
+//
+//	secrets := redact.New(cfg.Token)
+//	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: secrets.ReplaceAttr}))
+//	data := fence.MustNew("inventory", "").WithTransform(secrets.Redact)
+//
+// It finds the exact value of a secret and the forms listed in
+// docs/design/redact.md. A secret that was changed in another way, or that the
+// Redactor was not given, is not found.
+package redact
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/xml"
+	"html"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/tphakala/ruori/internal/escape"
+)
+
+// The placeholders. None of them holds a character that ends the user info of a
+// URL, and "[" and "]" stand only at the two ends, so two never overlap.
+const (
+	hidden      = "[REDACTED]"
+	hiddenIP    = "[REDACTED_IP]"
+	hiddenMAC   = "[REDACTED_MAC]"
+	hiddenEmail = "[REDACTED_EMAIL]"
+)
+
+var placeholder = regexp.MustCompile(`\[REDACTED(?:_IP|_MAC|_EMAIL)?\]`)
+
+// unparsable is what url.Parse says about a URL it cannot read, up to the reason:
+// the text in front of the "//" and with it, what follows, and the end of the
+// quote. The quotes and the slashes are escaped when the text is JSON.
+var unparsable = regexp.MustCompile(`(parse \\*"(?:[A-Za-z][A-Za-z0-9+.-]*:)?(?:\\*/){2})((?:[^"\\]|\\.)*?)(\\*": )`)
+
+// invalidPort is what net/url says about a port that is no number
+// (net/url/url.go:562 and 631, Go 1.27.5). What it quotes can be the start of a
+// password that has a "/" in it. The quotes are escaped when the text is JSON.
+var invalidPort = regexp.MustCompile(`(invalid port \\*").*?(\\*" after host)`)
+
+// Redactor replaces secrets, and addresses when made with
+// [Redactor.WithAddresses]. Make one with [New]. It never changes, is safe for
+// concurrent use, and does not show its secrets when it is printed.
+type Redactor struct {
+	// forms returns the texts to replace. It is a function because fmt and other
+	// printers show the content of a field, but only the address of a function.
+	forms     func() []string
+	addresses bool
+}
+
+// New returns a Redactor for the secrets. White space around a secret is ignored,
+// except that its base64 is also looked for with it, as a header holds the value
+// that was sent. A blank secret is skipped, because an optional setting is often
+// empty. A short one is replaced like any other, also inside a longer word.
+//
+// HTTP Basic authentication sends "user:password" as one base64 text, so pass
+// that pair as a secret of its own when a password is set. Without one it would
+// be "user:" or ":", which New would replace everywhere.
+func New(secrets ...string) *Redactor {
+	var all []string
+	for _, s := range secrets {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		all = append(all, formsOf(trimmed)...)
+		if trimmed != s {
+			all = append(all, base64Of(s)...)
+		}
+	}
+	slices.Sort(all)
+	all = slices.Compact(all)
+	return &Redactor{forms: func() []string { return all }}
+}
+
+// WithAddresses returns a copy of r that also replaces IPv4, IPv6, MAC and email
+// addresses, percent-encoded ones as in the query of a URL too. Loopback and
+// unspecified addresses stay.
+func (r *Redactor) WithAddresses() *Redactor {
+	r.mustInit()
+	return &Redactor{forms: r.forms, addresses: true}
+}
+
+// Redact returns s with every secret, the user info of URLs, the port that
+// net/url quotes as invalid and, with [Redactor.WithAddresses], every address
+// replaced by a placeholder. A second pass changes nothing: Redact(Redact(s)) is
+// Redact(s).
+func (r *Redactor) Redact(s string) string {
+	r.mustInit()
+	s = outside(s, r.hideSecrets)
+	s = hideUnparsable(s)
+	s = hideUserInfo(s)
+	if r.addresses {
+		s = outside(s, hideEmails)
+		s = outside(s, hideAddresses)
+	}
+	// Last, because an email address can take the "host" behind the port away,
+	// and a second pass would then read on to another one.
+	if !strings.Contains(s, "invalid port ") {
+		return s // ReplaceAllString copies also when nothing matches
+	}
+	return invalidPort.ReplaceAllString(s, "${1}"+hidden+"${2}")
+}
+
+func (r *Redactor) mustInit() {
+	if r == nil || r.forms == nil {
+		panic("redact: use of a Redactor that New did not make")
+	}
+}
+
+// outside applies fn to the parts of s between the placeholders. That is what
+// makes a second pass change nothing: fn only puts placeholders into a part, so
+// the second pass sees pieces of the parts the first one has cleaned.
+func outside(s string, fn func(string) string) string {
+	if !strings.Contains(s, "[REDACTED") { // how every placeholder starts
+		return fn(s)
+	}
+	var b strings.Builder
+	done := 0
+	for _, at := range placeholder.FindAllStringIndex(s, -1) {
+		b.WriteString(fn(s[done:at[0]]))
+		b.WriteString(s[at[0]:at[1]])
+		done = at[1]
+	}
+	b.WriteString(fn(s[done:]))
+	return b.String()
+}
+
+// hideSecrets replaces every run of overlapping or touching matches by one
+// placeholder, so a secret inside or across another leaves no rest behind.
+func (r *Redactor) hideSecrets(s string) string {
+	type span struct{ start, end int }
+	var found []span
+	for _, form := range r.forms() {
+		for from := 0; ; {
+			i := strings.Index(s[from:], form)
+			if i < 0 {
+				break
+			}
+			found = append(found, span{from + i, from + i + len(form)})
+			from += i + 1 // a match can overlap another one of the same form
+		}
+	}
+	slices.SortFunc(found, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+	var b strings.Builder
+	done := 0
+	for i := 0; i < len(found); {
+		start, end := found[i].start, found[i].end
+		for ; i < len(found) && found[i].start <= end; i++ {
+			end = max(end, found[i].end)
+		}
+		b.WriteString(s[done:start])
+		b.WriteString(hidden)
+		done = end
+	}
+	if done == 0 {
+		return s
+	}
+	b.WriteString(s[done:])
+	return b.String()
+}
+
+// hideUnparsable replaces all that follows the "//" of a URL that url.Parse could
+// not read, unless it is plain that it holds no user info. Where that ends cannot
+// be told: a "/", "#" or "@" in the password can be what the parser failed on.
+func hideUnparsable(s string) string {
+	if !strings.Contains(s, "parse ") {
+		return s // ReplaceAllStringFunc copies also when nothing matches
+	}
+	return unparsable.ReplaceAllStringFunc(s, func(text string) string {
+		start, end, _ := nextAuthority(text, 0)
+		part := unparsable.FindStringSubmatch(text)
+		if !strings.Contains(part[2], "@") && !notHostPort(text[start:end]) {
+			return text
+		}
+		return part[1] + hidden + part[3]
+	})
+}
+
+// hideUserInfo replaces what stands between "//" and the last "@" before the end
+// of the authority, as net/url reads it (net/url/url.go:513, Go 1.27.5).
+//
+// An authority without an "@" that cannot be a host and a port is the start of a
+// user info with a raw "/", "?", "#" or "\" in it. Then the last "@" of the text
+// up to a space, a control character or a quote counts.
+func hideUserInfo(s string) string {
+	var b strings.Builder
+	done := 0
+	var past pastAuthority
+	for i := 0; ; {
+		start, end, ok := nextAuthority(s, i)
+		if !ok {
+			break
+		}
+		i = end
+		at := past.userInfoEnd(s, start, end)
+		if at <= start {
+			continue
+		}
+		b.WriteString(s[done:start])
+		b.WriteString(hidden)
+		done, i = at, max(i, at)
+	}
+	if done == 0 {
+		return s
+	}
+	b.WriteString(s[done:])
+	return b.String()
+}
+
+// nextAuthority returns where the authority behind the next "//" in s[i:] starts
+// and ends. The slashes may be escaped as in the JSON text `https:\/\/`.
+func nextAuthority(s string, i int) (start, end int, ok bool) {
+	for i < len(s) {
+		slash := strings.IndexByte(s[i:], '/')
+		if slash < 0 {
+			break
+		}
+		i += slash + 1
+		for i < len(s) && s[i] == '\\' {
+			i++
+		}
+		if i == len(s) || s[i] != '/' {
+			continue
+		}
+		start = i + 1
+		for end = start; end < len(s) && !endsAuthority(s[end]); {
+			end++
+		}
+		return start, end, true
+	}
+	return 0, 0, false
+}
+
+// pastAuthority is the text read past an authority that cannot be a host and a
+// port: where it ends, and the offset of its last "@". Every start before that
+// end has the same two, so no text is read twice.
+type pastAuthority struct{ end, at int }
+
+// userInfoEnd returns the offset of the "@" that ends the user info of the
+// authority s[start:end], or of what a raw "/", "?", "#" or "\" in a password has
+// split off it. Without a user info the offset is not behind start.
+func (p *pastAuthority) userInfoEnd(s string, start, end int) int {
+	if at := strings.LastIndexByte(s[start:end], '@'); at >= 0 {
+		return start + at
+	}
+	if !notHostPort(s[start:end]) {
+		return start
+	}
+	if start >= p.end {
+		for p.end = end; p.end < len(s) && !endsText(s[p.end]); {
+			p.end++
+		}
+		p.at = start + strings.LastIndexByte(s[start:p.end], '@')
+	}
+	return p.at
+}
+
+// notHostPort reports whether the authority a cannot be a host and a port: what
+// follows its first ":" outside "[...]" is not a number. The brackets are counted,
+// so that a placeholder inside them leaves them open.
+func notHostPort(a string) bool {
+	open := 0
+	for i := range len(a) {
+		switch a[i] {
+		case '[':
+			open++
+		case ']':
+			open = max(open-1, 0)
+		case ':':
+			if open == 0 {
+				return strings.TrimLeft(a[i+1:], "0123456789") != ""
+			}
+		}
+	}
+	return false
+}
+
+// endsAuthority reports whether c ends the authority of a URL, or the URL itself
+// in the text around it.
+func endsAuthority(c byte) bool {
+	return endsText(c) || strings.IndexByte("/\\?#", c) >= 0
+}
+
+// endsText reports whether c ends a URL in the text around it.
+func endsText(c byte) bool {
+	return c <= ' ' || c == 0x7f || strings.IndexByte("\"<>`", c) >= 0
+}
+
+// formsOf returns s and the encoded forms of it that an error or a log line of a
+// server holds. docs/design/redact.md says where each one comes from. For a
+// secret of letters and digits they are s itself and its base64.
+func formsOf(s string) []string {
+	inJSON := unquote(marshal(s, false))
+	php := strings.ReplaceAll(inJSON, "/", `\/`)
+	inHTML := html.EscapeString(s)
+	var inXML bytes.Buffer
+	_ = xml.EscapeText(&inXML, []byte(s)) // a bytes.Buffer does not fail
+	return append(base64Of(s),
+		s,
+		string([]rune(s)), // U+FFFD for each invalid byte, as json.Marshal does
+		inJSON,
+		unquote(marshal(s, true)),
+		php,
+		escape.ASCII(php),
+		unquote(strconv.Quote(s)),
+		url.QueryEscape(s),
+		url.PathEscape(s),
+		(&url.URL{Path: s}).EscapedPath(),
+		url.User(s).String(),
+		inHTML,
+		strings.NewReplacer("&#34;", "&quot;", "&#39;", "&#039;").Replace(inHTML),
+		strings.NewReplacer("&#34;", "&quot;", "&#39;", "&apos;").Replace(inHTML),
+		strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s),
+		inXML.String(),
+	)
+}
+
+// base64Of returns s in both alphabets of base64, without padding.
+func base64Of(s string) []string {
+	return []string{base64.RawStdEncoding.EncodeToString([]byte(s)), base64.RawURLEncoding.EncodeToString([]byte(s))}
+}
+
+func unquote(s string) string { return s[1 : len(s)-1] }
+
+// marshal returns the JSON of a string.
+func marshal(s string, escapeHTML bool) string {
+	b, err := encode(s, escapeHTML)
+	if err != nil {
+		panic("redact: cannot marshal a string")
+	}
+	return string(b)
+}
+
+func encode(v any, escapeHTML bool) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(escapeHTML)
+	err := e.Encode(v)
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), err
+}

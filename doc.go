@@ -13,7 +13,9 @@
 //     repeat a value.
 //   - serve: stdio, streamable HTTP and unix socket runners that answer the
 //     running calls before they stop.
+//   - redact: secrets, URL user info and addresses kept out of logs and tool
+//     results, and errors described in fixed text.
 //
-// Later releases are planned to add redact, doctor and httpretry.
+// Later releases are planned to add doctor and httpretry.
 // The plan, package list and release order are in docs/plan.md.
 package ruori

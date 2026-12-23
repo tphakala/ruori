@@ -5,11 +5,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"syscall"
 )
-
-// errRefused is WSAECONNREFUSED. syscall.ECONNREFUSED is another value here.
-const errRefused = syscall.Errno(10061)
 
 // bind listens on path. Windows has no file modes to set.
 func bind(path string) (net.Listener, fs.FileInfo, error) {

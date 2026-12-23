@@ -16,7 +16,7 @@ The project is pre-release. Packages and release targets are listed below; the f
 | `mcptest` | In-memory client session helper, tool-quality checks and a golden file of the tool surface | v0.1.0 |
 | `serve` | stdio, streamable HTTP and unix socket runners | v0.3.0 |
 | `envconfig` | Environment settings and `_FILE` secrets, with every problem reported at once and no value in an error | v0.3.0 |
-| `redact` | Secret and address redaction for logs | v0.4.0 |
+| `redact` | Secrets, URL user info and addresses kept out of logs and tool results, and errors described in fixed text | v0.4.0 |
 | `doctor` | Probe runner and generic network probes | v0.4.0 |
 | `httpretry` | Retrying, rate-limited `http.RoundTripper` | v0.5.0 |
 
@@ -125,6 +125,20 @@ default:
 ```
 
 An address other than loopback needs a token, or `AllowNoToken` behind a proxy that authenticates. On a loopback address the token is optional, but without one every user of the machine can call the tools. There is no TLS; put a proxy in front for that. The tools do not see the stop, so give them the same context when they should end early.
+
+`redact` replaces the server's credentials in its log and in what a fence returns:
+
+```go
+secrets := redact.New(cfg.Token, cfg.HTTPToken) // a blank one is skipped
+logs := secrets
+if cfg.RedactAddresses {
+	logs = secrets.WithAddresses() // IPv4, IPv6, MAC and email
+}
+slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: logs.ReplaceAttr})))
+data := fence.MustNew("inventory", "").WithTransform(secrets.Redact) // use this copy everywhere, NewRegistrar too
+```
+
+It finds the exact value of a secret, the escaped and encoded forms these errors and logs give it, and the user info of URLs. The handlers of `log/slog` do not pass the name of a log group to `ReplaceAttr`, so keep group names fixed text. `redact.Reason(err)` describes a network error in fixed text such as `connection refused`, without any text of the error, so a tool can return it: `fence.Refuse("inventory: " + redact.Reason(err))`. A server that logs in with HTTP Basic also passes `user + ":" + password`, the text whose base64 the header holds, but only when a password is set. A `Redactor` finds only what it was given; `docs/design/redact.md` lists what it does not find.
 
 ## Requirements
 

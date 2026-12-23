@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tphakala/ruori/internal/sockerr"
 )
 
 const (
@@ -107,7 +109,7 @@ func checkFree(ctx context.Context, path string) error {
 // abandoned reports whether a failed dial shows that nobody listens: it was
 // refused, or a process that was stopping has just removed the file.
 func abandoned(dialErr error) bool {
-	return errors.Is(dialErr, errRefused) || errors.Is(dialErr, fs.ErrNotExist)
+	return errors.Is(dialErr, sockerr.ErrRefused) || errors.Is(dialErr, fs.ErrNotExist)
 }
 
 // listenUnix binds name. The caller removes the file.

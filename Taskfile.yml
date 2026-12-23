@@ -44,6 +44,7 @@ tasks:
       - go test -run='^$' -fuzz='^FuzzText$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
       - go test -run='^$' -fuzz='^FuzzFitString$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./fence
       - go test -run='^$' -fuzz='^FuzzMap$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./internal/jsonstr
+      - go test -run='^$' -fuzz='^FuzzRedact$' -fuzztime={{.FUZZ_TIME}} -parallel=4 ./redact
 
   vet:
     desc: Run go vet for amd64 and arm64 (the rules task vets the rules module)
