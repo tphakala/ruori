@@ -15,11 +15,11 @@ const (
 	del    = 0x7f
 )
 
-// ranges holds the inclusive rune ranges [JSON] escapes beyond the categories
-// unicode.Cc, Cf, Zl and Zp (which cover DEL, the C1 controls including NEL,
-// bidi controls, zero-width characters and the tag characters): the variation
-// selectors, and a closed list of angle-bracket lookalikes. The guillemets
-// U+00AB and U+00BB stay raw because they are ordinary quotation marks.
+// ranges holds the inclusive rune ranges [JSON] escapes beyond the Unicode
+// properties in [Needed]: a closed list of angle-bracket lookalikes, and the
+// blank braille pattern U+2800, which draws as nothing and has none of those
+// properties. The guillemets U+00AB and U+00BB stay raw because they are
+// ordinary quotation marks.
 var ranges = [][2]rune{
 	{0x02C2, 0x02C3},
 	{0x1433, 0x1433},
@@ -27,19 +27,25 @@ var ranges = [][2]rune{
 	{0x2039, 0x203A},
 	{0x2329, 0x232A},
 	{0x276C, 0x2771},
+	{0x2800, 0x2800},
 	{0x27E8, 0x27EB},
 	{0x29FC, 0x29FD},
 	{0x3008, 0x300B},
-	{0xFE00, 0xFE0F},
 	{0xFE64, 0xFE65},
 	{0xFF1C, 0xFF1C},
 	{0xFF1E, 0xFF1E},
-	{0xE0100, 0xE01EF},
 }
 
-// Needed reports whether [JSON] writes r as a \u escape.
+// Needed reports whether [JSON] writes r as a \u escape. The categories Cc, Cf,
+// Zl and Zp cover DEL, the C1 controls including NEL, bidi controls, zero-width
+// characters and the tag characters. The two properties cover the variation
+// selectors and the letters that draw as nothing, such as U+3164.
 func Needed(r rune) bool {
-	if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+	if r < utf8.RuneSelf {
+		return r < ' ' || r == del // the controls; most text is ASCII
+	}
+	if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
+		unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
 		return true
 	}
 	return slices.ContainsFunc(ranges, func(rg [2]rune) bool { return r >= rg[0] && r <= rg[1] })

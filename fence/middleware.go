@@ -50,8 +50,8 @@ func (e *fencedError) Error() string { return e.text }
 
 // Middleware returns receiving middleware that keeps upstream text out of a
 // client's view unfenced. Add it with (*mcp.Server).AddReceivingMiddleware;
-// adding it twice gives the same output as once. It panics on a nil or
-// zero-value Fence.
+// adding it twice gives the same output as once, except for a truncation marker
+// that a transform changes. It panics on a nil or zero-value Fence.
 //
 // For tools/call:
 //
@@ -95,6 +95,8 @@ func (e *fencedError) Error() string { return e.text }
 //     SetError as the only text (the reason and the fenced detail for a
 //     [RefuseWith] error), and otherwise has each text block that is not a
 //     fence made by this package fenced, a block over f's body limit included.
+//     A block that is one keeps its note and tags, and its body goes through
+//     the transform of f (see [Fence.WithTransform]).
 //     Other content types are left as they are. When the recorded error holds a
 //     nil pointer, the whole content is replaced as for a returned error: the
 //     client text comes from [Inspectable] of it, and the handler's own
@@ -308,15 +310,25 @@ func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 		case !ok || tc == nil:
 			out.Content = append(out.Content, c)
 		case copyText != "" && tc.Text == copyText:
-		case f.isFenced(tc.Text):
-			out.Content = append(out.Content, c)
 		default:
 			fenced := *tc
-			fenced.Text = f.Text(tc.Text)
+			fenced.Text = f.fencedText(tc.Text)
 			out.Content = append(out.Content, &fenced)
 		}
 	}
 	return &out
+}
+
+// fencedText returns s inside the fence. A text that is a fence already keeps
+// its note and tags, and its body goes through the transform of f: another fence,
+// or upstream text that imitates one, can hold what the transform replaces.
+func (f *Fence) fencedText(s string) string {
+	if !f.isFenced(s) {
+		return f.Text(s)
+	}
+	lines := strings.Split(s, "\n")
+	lines[2] = string(f.limit(f.finish([]byte(lines[2]))))
+	return strings.Join(lines, "\n")
 }
 
 // withoutCopy returns res, or when it holds a fenced text block, a copy of it

@@ -206,3 +206,5 @@ jobs:
         run: go test -run='^$' -fuzz='^FuzzText$' -fuzztime=30s -parallel=4 ./fence
       - name: Fuzz fitted strings
         run: go test -run='^$' -fuzz='^FuzzFitString$' -fuzztime=30s -parallel=4 ./fence
+      - name: Fuzz the strings of JSON text
+        run: go test -run='^$' -fuzz='^FuzzMap$' -fuzztime=30s -parallel=4 ./internal/jsonstr

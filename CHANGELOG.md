@@ -8,10 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `fence`: `Fence.WithTransform` returns a copy of a fence that passes every string of a body through a function, object names included, for example to redact secrets. It covers results, error text and the detail of `RefuseWith`, and what the escapes of JSON inside a string hide, one level deep. `Fit`, `FitString` and `FitCount` count its result. The escaping runs after it, so what the function returns cannot break the fence. In an error result the middleware also applies it to a block that is a fence already.
+- `fence`: `Fence.Transform` returns a text as a body of the fence holds it. A server that cuts a text itself, or goes on after the cut of `FitString`, calls it before the cut, so that no part of a secret is left.
 - `mcptest`: `ConnectClient` is `Connect` with a client and session options of the test's own, for a test that needs an elicitation handler, roots, client middleware or a protocol version.
 
 ### Changed
 
+- `fence`: `Fit` and `FitString` are methods of `Fence`: write `f.Fit(budget, items, build)` for `fence.Fit(f, budget, items, build)`, and the same for `FitString`. The functions are gone.
+- `fence`, `policy`: the fence, and the question of `Policy.Confirm`, also write these as `\u` escapes: letters that draw as nothing (such as U+3164 and U+115F), the other runes with the Unicode property Other_Default_Ignorable_Code_Point, the Mongolian variation selectors and the blank braille pattern U+2800. The JSON decodes to the same text. A block with one of them raw in its body no longer counts as a fence, so the middleware fences it again in an error result, and leaves the `structuredContent` next to it in a successful one.
+- `fence`: a source name has at most 64 characters. `New` returns `ErrInvalidSource` for a longer one, and the middleware does not take a text with a longer name in its tag for a fence.
 - `mcptest`: `Lint` and `AssertTools` have a new rule, `open-input` (`RuleOpenInput`): an input schema has to say, with `additionalProperties` or `unevaluatedProperties`, what happens to a property it does not list, at the root and in every object below it that lists properties. When the schema says nothing, go-sdk passes the call on, and the argument is lost without an error when it is decoded into a struct. With `false`, go-sdk refuses the call for a tool added with `mcp.AddTool` or `policy.AddTool`; `true` says that the tool reads other names. "Open input objects" in docs/design/mcptest.md says which keyword and value fit a schema with branches. Schemas derived from a struct or a map pass. The one for an input of type `any` does not, so give such a tool its own `InputSchema`.
 
 ## [0.3.0] - 2026-12-22

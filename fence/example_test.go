@@ -117,7 +117,7 @@ func ExampleRefuseWith() {
 	// a refusal: true
 }
 
-func ExampleFit() {
+func ExampleFence_Fit() {
 	data := fence.MustNew("inventory", "")
 	hosts := []string{"web-1", "web-2", "web-3", "web-4", "web-5", "web-6"}
 	type page struct {
@@ -125,7 +125,7 @@ func ExampleFit() {
 		Omitted    int      `json:"omitted"`
 		NextOffset int      `json:"next_offset"`
 	}
-	text, omitted, err := fence.Fit(data, 300, hosts, func(prefix []string) any {
+	text, omitted, err := data.Fit(300, hosts, func(prefix []string) any {
 		// The count and the cursor are in the value, so they are measured.
 		return page{Hosts: prefix, Omitted: len(hosts) - len(prefix), NextOffset: len(prefix)}
 	})
@@ -145,14 +145,14 @@ func ExampleFit() {
 	// </untrusted-data>
 }
 
-func ExampleFitString() {
+func ExampleFence_FitString() {
 	data := fence.MustNew("inventory", "")
 	description := strings.Repeat("A long description of the host. ", 20)
 	type field struct {
 		Description string `json:"description"`
 		CutBytes    int    `json:"cut_bytes"`
 	}
-	text, cutBytes, err := fence.FitString(data, 330, description, func(cut string, cutBytes int) any {
+	text, cutBytes, err := data.FitString(330, description, func(cut string, cutBytes int) any {
 		return field{Description: cut, CutBytes: cutBytes}
 	})
 	if err != nil {
@@ -252,7 +252,9 @@ func ExampleFence_FitCount_lists() {
 // a marker in the text.
 func ExampleFence_FitCount_runes() {
 	data := fence.MustNew("inventory", "")
-	runes := []rune(strings.Repeat("Räkki 4, hylly 2. ", 20))
+	// The whole text goes through the transform of the fence, if it has one,
+	// before the cut.
+	runes := []rune(data.Transform(strings.Repeat("Räkki 4, hylly 2. ", 20)))
 	type field struct {
 		Description string `json:"description"`
 		KeptRunes   int    `json:"kept_runes"`
