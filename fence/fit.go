@@ -132,8 +132,9 @@ func (f *Fence) FitString(budget int, s string, build func(cut string, cutBytes 
 // negative n.
 //
 // A transform (see [Fence.WithTransform]) sees what build returns. When build
-// cuts a string, pass the whole string through [Fence.Transform] first, or the
-// cut can leave a part of a secret that the transform no longer finds.
+// cuts a string, call [Fence.Transform] before FitCount, cut what it returned and
+// let n count that, or the cut can leave a part of a secret that the transform no
+// longer finds.
 func (f *Fence) FitCount(budget, least, n int, build func(k int) any) (text string, k int, err error) {
 	f.mustInit()
 	if n < 0 {

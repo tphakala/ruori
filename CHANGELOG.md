@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `fence`: `Fence.WithTransform` returns a copy of a fence that passes every string of a body through a function, object names included, for example to redact secrets. It covers results, error text and the detail of `RefuseWith`, and the strings of JSON that a string holds. `Fit`, `FitString` and `FitCount` count its result. The escaping runs after it, so what the function returns cannot break the fence. In an error result the middleware also applies it to a block that is a fence already.
+- `fence`: `Fence.WithTransform` returns a copy of a fence that passes every string of a body through a function, object names included, for example to redact secrets. It covers results, error text and the detail of `RefuseWith`, and what the escapes of JSON inside a string hide, one level deep. `Fit`, `FitString` and `FitCount` count its result. The escaping runs after it, so what the function returns cannot break the fence. In an error result the middleware also applies it to a block that is a fence already.
 - `fence`: `Fence.Transform` returns a text as a body of the fence holds it. A server that cuts a text itself, or goes on after the cut of `FitString`, calls it before the cut, so that no part of a secret is left.
 - `mcptest`: `ConnectClient` is `Connect` with a client and session options of the test's own, for a test that needs an elicitation handler, roots, client middleware or a protocol version.
 

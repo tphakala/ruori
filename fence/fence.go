@@ -391,10 +391,10 @@ func (f *Fence) WithTransform(fn func(string) string) *Fence {
 // [Fence.Fit], cut it in the build function of [Fence.FitCount], or go on after
 // the cut of [Fence.FitString], whose cutBytes counts the bytes of this string.
 //
-// A string can be JSON itself, or end like a fence, with a line of JSON and the
-// closing tag. The strings in that JSON are transformed first, so that its
-// escapes hide nothing. JSON in another place of a string is transformed as it
-// is written.
+// JSON in s has escapes of its own, which can hide a secret. So after s as a
+// whole, each part of it between double quotes that holds a backslash goes
+// through the transform once more, decoded. That is one level: JSON in a string
+// of that JSON is transformed as it is written.
 //
 // Transform panics on a nil or zero-value Fence.
 func (f *Fence) Transform(s string) string {
@@ -405,15 +405,11 @@ func (f *Fence) Transform(s string) string {
 	if !utf8.ValidString(s) {
 		s = string([]rune(s)) // as json.Marshal reads s: each invalid byte is U+FFFD
 	}
-	head, body, tail := "", s, ""
-	if fenced, ok := strings.CutSuffix(s, "\n"+closeTag); ok {
-		i := strings.LastIndexByte(fenced, '\n') + 1
-		head, body, tail = fenced[:i], fenced[i:], s[len(fenced):]
-	}
-	if strings.ContainsRune(body, '"') && json.Valid([]byte(body)) {
-		s = head + string(jsonstr.Map([]byte(body), f.Transform)) + tail
-	}
-	return f.transform(s)
+	// The whole comes first, because a secret can be JSON itself. One level of
+	// escapes and no more: a changed string is encoded again at every level
+	// around it, and each can double it, so a few KB of upstream text could grow
+	// without bound.
+	return jsonstr.MapEscaped(f.transform(s), f.transform)
 }
 
 // frame puts the fence around body, which must be the output of

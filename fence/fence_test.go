@@ -818,6 +818,7 @@ func TestUninitializedFencePanics(t *testing.T) {
 		"Instructions":  func(f *fence.Fence) { _ = f.Instructions() },
 		"WithMaxBytes":  func(f *fence.Fence) { _ = f.WithMaxBytes(2048) },
 		"WithTransform": func(f *fence.Fence) { _ = f.WithTransform(strings.ToUpper) },
+		"Transform":     func(f *fence.Fence) { _ = f.Transform("x") },
 		"Fit":           func(f *fence.Fence) { _, _, _ = f.Fit(0, []int{}, func([]int) any { return nil }) },
 		"FitString":     func(f *fence.Fence) { _, _, _ = f.FitString(0, "", func(string, int) any { return nil }) },
 		"FitCount":      func(f *fence.Fence) { _, _, _ = f.FitCount(0, 0, 0, func(int) any { return nil }) },

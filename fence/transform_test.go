@@ -58,9 +58,14 @@ func TestTransform(t *testing.T) {
 		{"text", "token " + secret, "token [R]"},
 		{"invalid bytes", "a\xff\xfe" + secret, "a\ufffd\ufffd[R]"},
 		{"JSON", `{"p\u003c\"w":["\/","\u0070<\"w"]}`, `{"[R]":["\/","[R]"]}`},
-		{"JSON in JSON", `["\"p<\\\"w\""]`, `["\"[R]\""]`},
+		{"JSON after other text", `HTTP 400: {"error":"p\u003c\"w"}`, `HTTP 400: {"error":"[R]"}`},
+		{"JSON on a line of its own", "a\n" + `{"error":"p\u003c\"w"}` + "\nb", "a\n" + `{"error":"[R]"}` + "\nb"},
+		{"JSON that is cut", `{"a":"b","p\u003c\"w`, `{"a":"b","[R]`},
+		{"escapes without quotes", `p\u003c\"w`, "[R]"},
 		{"text that ends like a fence", secret + "\n" + plain.Text(secret), "[R]\n" + plain.Text("[R]")},
-		{"JSON that is cut", `{"p\u003c\"w`, `{"p\u003c\"w`},
+		// Not found: a second level of escapes, and a part that is no JSON string.
+		{"JSON in the strings of JSON", `["\"p<\\\"w\""]`, `["\"p<\\\"w\""]`},
+		{"a backslash that is no escape", `C:\Share\u003c\"w`, `C:\Share\u003c\"w`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := f.Transform(tt.in)
@@ -75,6 +80,33 @@ func TestTransform(t *testing.T) {
 	if got := plain.Transform("\xff"); got != "\xff" {
 		t.Errorf("without a transform: %q, want the text as it is", got)
 	}
+	// The string as a whole comes first, so a secret that is JSON is found although
+	// another rule matches inside it. What that replaces can leave text that is no
+	// JSON any more, and the strings in it still count.
+	const key = `{"user":"svc","dir":"D:\\svc"}`
+	rules := strings.NewReplacer(key, "[key]", "svc", "[user]", "4711", "[PIN]", secret, "[R]")
+	several := plain.WithTransform(rules.Replace)
+	for in, want := range map[string]string{
+		key:                                    "[key]",
+		`{"pin":4711,"password":"p\u003c\"w"}`: `{"pin":[PIN],"password":"[R]"}`,
+	} {
+		if got := several.Transform(in); got != want {
+			t.Errorf("Transform(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Upstream text can nest JSON in strings with few bytes for each level. What the
+// transform changes must not be encoded again at every one of them.
+func TestTransformOfNestedJSONDoesNotGrow(t *testing.T) {
+	s := secret
+	for range 16 {
+		s = `"` + strings.NewReplacer(`\`, `\u005c`, `"`, `\u0022`).Replace(s) + `"`
+	}
+	f := fence.MustNew("svc", "").WithTransform(redact)
+	if got := f.Transform(s); len(got) > 2*len(s) {
+		t.Errorf("Transform made %d bytes of %d", len(got), len(s))
+	}
 }
 
 // TestTransformReachesTheClientText checks what a client sees when a secret is in
@@ -82,6 +114,7 @@ func TestTransform(t *testing.T) {
 func TestTransformReachesTheClientText(t *testing.T) {
 	plain := fence.MustNew("svc", "")
 	custom := fence.MustNew("svc", "Data from svc follows.")
+	other := fence.MustNew("inventory", "")
 	f := plain.WithTransform(redact)
 	text := "token " + secret
 	hidden := plain.Text("token [R]")
@@ -113,6 +146,7 @@ func TestTransformReachesTheClientText(t *testing.T) {
 		// Upstream text can imitate a fence and spell the secret with an escape.
 		{name: "imitated fence", result: fromUpstream(withBody(`"token \u0070\u003c\"w"`)), want: errText(hidden)},
 		{name: "imitated marker", result: fromUpstream(withBody(`{"truncated":true,"totalBytes":9,"prefix":"p\u003c\"w"}`)), want: errText(withBody(`{"truncated":true,"totalBytes":9,"prefix":"[R]"}`))},
+		{name: "fence of another source", result: fromUpstream(other.Text(text)), want: errText(other.Text("token [R]"))},
 		{name: "fence with another note", result: fromUpstream(custom.Text(text)), want: errText(plain.Text(custom.Text("token [R]")))},
 		{name: "fence that needs its escapes", result: fromUpstream(plain.Text(secret + lookalike)), want: errText(plain.Text("[R]" + lookalike))},
 		{name: "fence without the transform and a copy", result: withCopy(true), want: errText(hidden)},
@@ -171,17 +205,26 @@ func TestNoCutLeavesAPartOfASecret(t *testing.T) {
 	const token = "s3cret\xff\xfetoken"
 	redact := func(s string) string { return strings.ReplaceAll(s, "s3cret\ufffd\ufffdtoken", "[R]") }
 	f := fence.MustNew("svc", "").WithTransform(redact)
-	s := strings.Repeat("a", 20) + token + strings.Repeat("b", 20)
-	for budget := overhead() + 5; budget <= overhead()+len(s); budget++ {
-		text, cutBytes, err := f.FitString(budget, s, func(cut string, _ int) any { return cut })
-		if err != nil || len(text) > budget {
-			t.Fatalf("budget %d: FitString = %q, %v", budget, text, err)
+	for s, whole := range map[string]string{
+		strings.Repeat("a", 20) + token + strings.Repeat("b", 20):           strings.Repeat("a", 20) + "[R]" + strings.Repeat("b", 20),
+		`{"password":"\u00733cret\ufffd\ufffdtoken","notes":"none so far"}`: `{"password":"[R]","notes":"none so far"}`,
+	} {
+		for budget := overhead() + 5; budget <= overhead()+2*len(s); budget++ {
+			text, cutBytes, err := f.FitString(budget, s, func(cut string, cutBytes int) any {
+				if want := len(whole) - len(strings.TrimSuffix(cut, fence.CutMarker)); cutBytes != want {
+					t.Errorf("budget %d: build got cutBytes %d with %q, want %d", budget, cutBytes, cut, want)
+				}
+				return cut
+			})
+			if err != nil || len(text) > budget {
+				t.Fatalf("budget %d: FitString = %q, %v", budget, text, err)
+			}
+			want := whole
+			if cutBytes > 0 {
+				want = whole[:len(whole)-cutBytes] + fence.CutMarker
+			}
+			decodeBody(t, checkFence(t, text), want)
 		}
-		want := redact(roundTrip(t, s))
-		if cutBytes > 0 {
-			want = want[:len(want)-cutBytes] + fence.CutMarker
-		}
-		decodeBody(t, checkFence(t, text), want)
 	}
 	for pad := limit - 100; pad < limit; pad++ {
 		text := mustJSON(f.WithMaxBytes(limit), []string{strings.Repeat("a", pad) + token + strings.Repeat("b", limit)})
@@ -197,9 +240,7 @@ func TestNoCutLeavesAPartOfASecret(t *testing.T) {
 func TestPagesOfATransformedText(t *testing.T) {
 	const token = "tok_0123456789abcdef"
 	f := fence.MustNew("svc", "").WithTransform(func(s string) string { return strings.ReplaceAll(s, token, "[a longer placeholder]") })
-	all := f.Transform(strings.Repeat("a line with "+token+" and an invalid byte \xff\n", 20))
-	got := ""
-	for rest := all; rest != ""; {
+	for rest := f.Transform(strings.Repeat("a line with "+token+" and an invalid byte \xff\n", 20)); rest != ""; {
 		text, cutBytes, err := f.FitString(overhead()+60, rest, func(cut string, _ int) any { return cut })
 		if err != nil || cutBytes == len(rest) {
 			t.Fatalf("FitString left %d of %d bytes, %v", cutBytes, len(rest), err)
@@ -210,10 +251,10 @@ func TestPagesOfATransformedText(t *testing.T) {
 			want += fence.CutMarker
 		}
 		decodeBody(t, checkFence(t, text), want)
-		got, rest = got+page, rest[len(page):]
-	}
-	if got != all || strings.Contains(got, "tok_") {
-		t.Fatalf("the pages hold %q, want %q", got, all)
+		if strings.Contains(page, "tok_") || strings.Contains(page, "cdef") {
+			t.Fatalf("page %q holds a part of the token", page)
+		}
+		rest = rest[len(page):]
 	}
 }
 
