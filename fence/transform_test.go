@@ -60,12 +60,11 @@ func TestTransform(t *testing.T) {
 		{"JSON", `{"p\u003c\"w":["\/","\u0070<\"w"]}`, `{"[R]":["\/","[R]"]}`},
 		{"JSON after other text", `HTTP 400: {"error":"p\u003c\"w"}`, `HTTP 400: {"error":"[R]"}`},
 		{"JSON on a line of its own", "a\n" + `{"error":"p\u003c\"w"}` + "\nb", "a\n" + `{"error":"[R]"}` + "\nb"},
-		{"JSON that is cut", `{"a":"b","p\u003c\"w`, `{"a":"b","[R]`},
 		{"escapes without quotes", `p\u003c\"w`, "[R]"},
 		{"text that ends like a fence", secret + "\n" + plain.Text(secret), "[R]\n" + plain.Text("[R]")},
-		// Not found: a second level of escapes, and a part that is no JSON string.
+		{"a backslash that starts no escape", `C:\Share\p\u003c\"w`, `C:\Share\[R]`},
+		// Not found: a second level of escapes.
 		{"JSON in the strings of JSON", `["\"p<\\\"w\""]`, `["\"p<\\\"w\""]`},
-		{"a backslash that is no escape", `C:\Share\u003c\"w`, `C:\Share\u003c\"w`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := f.Transform(tt.in)
@@ -91,9 +90,25 @@ func TestTransform(t *testing.T) {
 		key:                                    "[key]",
 		`{"pin":4711,"password":"p\u003c\"w"}`: `{"pin":[PIN],"password":"[R]"}`,
 		`{"a":"tok_ab\/cd","b":"tok_\u0061b"}`: `{"a":"[token]","b":"[token]"}`,
+		`svc\n p<"w`:                           `[user]\n [R]`,
 	} {
 		if got := several.Transform(in); got != want {
 			t.Errorf("Transform(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A server can cut a reply anywhere, also inside an escape, and put it in an error
+// text.
+func TestTransformOfJSONThatIsCut(t *testing.T) {
+	f := fence.MustNew("svc", "").WithTransform(redact)
+	const (
+		upToSecret = `{"error":"p\u003c\"w`
+		reply      = upToSecret + `\n\u003cb\u003e \\ \/"}`
+	)
+	for n := len(upToSecret); n <= len(reply); n++ {
+		if got := f.Transform("HTTP 400: " + reply[:n]); !strings.HasPrefix(got, `HTTP 400: {"error":"[R]`) {
+			t.Errorf("Transform with the first %d bytes of the reply = %q", n, got)
 		}
 	}
 }

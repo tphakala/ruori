@@ -2,15 +2,16 @@
 package jsonstr
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
 
 // Map returns b with every string in it, object names included, replaced by fn
-// of the decoded string. b is JSON. A string that fn
-// returns unchanged keeps its bytes, because decoding and encoding again can
-// change them (an escaped "/" or a lone surrogate, for example). The others are
-// written as json.Marshal writes them. Two names that become equal both stay.
+// of the decoded string. b is JSON. A string that fn returns unchanged keeps its
+// bytes, because decoding and encoding again can change them (an escaped "/" or a
+// lone surrogate, for example). The others are written as json.Marshal writes
+// them. Two names that become equal both stay.
 //
 // Map does not change b, and returns b itself when no string changed. It panics
 // when a string in b is not valid JSON.
@@ -27,7 +28,7 @@ func Map(b []byte, fn func(string) string) []byte {
 			panic("jsonstr: not JSON")
 		}
 		if t := fn(s); t != s {
-			out = append(append(out, b[done:i]...), marshal(t)...)
+			out = append(append(out, b[done:i]...), encode(t, true)...)
 			done = end
 		}
 		i = end - 1
@@ -39,11 +40,12 @@ func Map(b []byte, fn func(string) string) []byte {
 }
 
 // MapEscaped returns s with fn applied to what JSON escapes in it hide. s is any
-// text. Each part of it between two double quotes, line breaks or ends that holds
-// a backslash is read as the inside of a JSON string, and when fn changes the
-// decoded part, it is written again as json.Marshal writes it. All else keeps its
-// bytes, a part that is no such string too. The result of fn is not looked into
-// again, so the length grows by a constant factor at most.
+// text. It is read in parts, which end at a double quote, at a control character
+// such as a line break, and at a backslash that starts no JSON escape. A part that
+// holds an escape is decoded, and when fn changes it, it is written again with
+// only the escapes JSON needs, so that "<" stays "<". All else keeps its bytes.
+// The result of fn is not looked into again, so what is nested in s is not encoded
+// again at every level.
 func MapEscaped(s string, fn func(string) string) string {
 	var out strings.Builder
 	done := 0 // out holds the result for s[:done]
@@ -52,7 +54,7 @@ func MapEscaped(s string, fn func(string) string) string {
 		var part string
 		if escaped && json.Unmarshal([]byte(`"`+s[start:end]+`"`), &part) == nil {
 			if t := fn(part); t != part {
-				token := marshal(t)
+				token := encode(t, false)
 				out.WriteString(s[done:start])
 				out.Write(token[1 : len(token)-1])
 				done = end
@@ -67,28 +69,51 @@ func MapEscaped(s string, fn func(string) string) string {
 	return out.String()
 }
 
-// partEnd returns the offset of the quote or control character that ends the part
-// at s[start:], or len(s), and whether the part holds a backslash.
+// partEnd returns the offset of what ends the part at s[start:], or len(s), and
+// whether the part holds an escape.
 func partEnd(s string, start int) (end int, escaped bool) {
 	for i := start; i < len(s); i++ {
 		switch c := s[i]; {
-		case c == '\\':
-			escaped = true
-			i++
 		case c == '"' || c < ' ':
 			return i, escaped
+		case c == '\\':
+			n := escapeLen(s[i:])
+			if n == 0 {
+				return i, escaped
+			}
+			escaped = true
+			i += n - 1
 		}
 	}
 	return len(s), escaped
 }
 
-func marshal(s string) []byte {
-	b, err := json.Marshal(s)
-	if err != nil {
-		// json.Marshal does not fail on a string.
-		panic("jsonstr: cannot marshal a string")
+// escapeLen returns the length of the JSON escape at the start of s, or 0 when the
+// backslash there starts none.
+func escapeLen(s string) int {
+	const short, long = len(`\n`), len(`\u0000`)
+	switch {
+	case len(s) >= short && strings.IndexByte(`"\/bfnrt`, s[1]) >= 0:
+		return short
+	case len(s) >= long && s[1] == 'u' && strings.Trim(s[2:long], "0123456789abcdefABCDEF") == "":
+		return long
 	}
-	return b
+	return 0
+}
+
+// encode returns s as a JSON string. With html, "<", ">" and "&" are escaped too,
+// as json.Marshal does. Map has to do that, because its result can be the body of
+// a fence. The result of MapEscaped is text, which is encoded once more before it
+// is part of one.
+func encode(s string, html bool) []byte {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(html)
+	if err := enc.Encode(s); err != nil {
+		// A string has an encoding, and a buffer takes every write.
+		panic("jsonstr: cannot encode a string")
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 
 // stringEnd returns the offset after the string that starts at b[start], or

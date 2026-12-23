@@ -392,7 +392,7 @@ func (f *Fence) WithTransform(fn func(string) string) *Fence {
 // the cut of [Fence.FitString], whose cutBytes counts the bytes of this string.
 //
 // JSON in s has escapes of its own, which can hide a secret. So each part of s
-// between double quotes that holds a backslash goes through the transform first,
+// between double quotes that holds an escape goes through the transform first,
 // decoded, and then s as a whole. That is one level: JSON in a string of that
 // JSON is transformed as it is written.
 //

@@ -3,6 +3,7 @@ package jsonstr_test
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -38,13 +39,14 @@ func TestMapEscaped(t *testing.T) {
 	redact := func(s string) string { return strings.ReplaceAll(s, `p"w`, "<R>") }
 	cases := []struct{ name, in, want string }{
 		{"no backslash", `p"w and "p"w"`, `p"w and "p"w"`},
-		{"a string of JSON", `{"p\"w":["\/","a \u0070\"w"]}`, `{"\u003cR\u003e":["\/","a \u003cR\u003e"]}`},
-		{"an odd quote before it", `5" disk: {"a":"p\"w"}`, `5" disk: {"a":"\u003cR\u003e"}`},
-		{"the first and the last part", `p\"w" and "p\"w`, `\u003cR\u003e" and "\u003cR\u003e`},
-		{"a backslash before the closing quote", `"p\"w\\" "p\"w"`, `"\u003cR\u003e\\" "\u003cR\u003e"`},
-		{"line breaks end a part", "\\x\np\\\"w\r\n\\x", "\\x\n\\u003cR\\u003e\r\n\\x"},
-		{"a part that is no JSON string", `\x p\"w`, `\x p\"w`},
-		{"a backslash at the end", `p\"w" \`, `\u003cR\u003e" \`},
+		{"a string of JSON", `{"p\"w":["\/","a \u0070\"w"]}`, `{"<R>":["\/","a <R>"]}`},
+		{"an odd quote before it", `5" disk: {"a":"p\"w"}`, `5" disk: {"a":"<R>"}`},
+		{"the first and the last part", `p\"w" and "p\"w`, `<R>" and "<R>`},
+		{"a backslash before the closing quote", `"p\"w\\" "p\"w"`, `"<R>\\" "<R>"`},
+		{"line breaks end a part", "\\x\np\\\"w\r\n\\x", "\\x\n<R>\r\n\\x"},
+		{"a backslash at the end of a line", "x \\\np\\\"w", "x \\\n<R>"},
+		{"a backslash that starts no escape", `C:\Share p\"w \u12 p\"w \`, `C:\Share <R> \u12 <R> \`},
+		{"the rest of a changed part", `p\"w \\ a<b & c>d \t \u006A`, `<R> \\ a<b & c>d \t j`},
 		{"one level", `"\"p\\\"w\""`, `"\"p\\\"w\""`},
 	}
 	for _, tc := range cases {
@@ -95,11 +97,34 @@ func changed(v any, fn func(string) string) any {
 	return v
 }
 
-// FuzzMap compares Map and MapEscaped with a change of the decoded value.
+// inString matches the longest text that can stand inside a JSON string.
+var inString = regexp.MustCompile(`(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))+`)
+
+// byRegexp is MapEscaped with a regular expression, which is short and slow.
+func byRegexp(s string, fn func(string) string) string {
+	return inString.ReplaceAllStringFunc(s, func(part string) string {
+		var text string
+		if !strings.Contains(part, `\`) || json.Unmarshal([]byte(`"`+part+`"`), &text) != nil || fn(text) == text {
+			return part
+		}
+		var b strings.Builder
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(false)
+		_ = e.Encode(fn(text))
+		return b.String()[1 : b.Len()-2] // without the quotes and the line break
+	})
+}
+
+// FuzzMap compares MapEscaped with byRegexp for any text, and for JSON both Map
+// and MapEscaped with a change of the decoded value.
 func FuzzMap(f *testing.F) {
 	f.Add([]byte(`{"a\\":["\\\"",{"\u0070":"\ud800\/"}],"":-1.5e3}`))
 	f.Add([]byte("[\"\xff\", \"\\\\\"]"))
+	f.Add([]byte("C:\\Share\\u003c \\\n5\" \\u00"))
 	f.Fuzz(func(t *testing.T, b []byte) {
+		if got, want := jsonstr.MapEscaped(string(b), mark), byRegexp(string(b), mark); got != want {
+			t.Fatalf("MapEscaped(%q) = %q, want %q", b, got, want)
+		}
 		var v any
 		if json.Unmarshal(b, &v) != nil {
 			return

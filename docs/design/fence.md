@@ -89,10 +89,10 @@ A client's output cap counts the whole text a tool returns: the note, both tags,
 - A nil `fn` panics. A redactor that is missing by mistake must not turn into no redaction.
 - On a fence that has a transform, the new one gets the result of the old one, and the two together must be idempotent. To replace it instead would drop a redaction without a word.
 
-JSON in a string. An upstream reply in an error text, a field with the `,string` option or a fence made by another server is JSON inside a string, with escapes of its own. They hide a secret with a quote, a backslash or `<` in it, and one that upstream text spells with `\u0070`. So each part of the string between double quotes, line breaks or its ends that holds a backslash goes through the transform first, decoded, and then the string as a whole. It does not matter where in the string the JSON stands, and whether it is whole.
+JSON in a string. An upstream reply in an error text, a field with the `,string` option or a fence made by another server is JSON inside a string, with escapes of its own. They hide a secret with a quote, a backslash or `<` in it, and one that upstream text spells with `\u0070`. So the string is read in parts, which end at a double quote, at a control character such as a line break, and at a backslash that starts no JSON escape. Each part that holds an escape goes through the transform first, decoded, and then the string as a whole. It does not matter where in the string the JSON stands and where it is cut.
 
 - The parts come first, because a pattern can stop at an escape. It would take the front of a token such as `tok_ab\/cd` and leave the rest.
-- A part without a backslash is left to the string as a whole. So a secret that is JSON itself is found, unless another rule matches in a part of it that has an escape.
+- A part without an escape is left to the string as a whole, so a secret that is JSON itself is found although another rule matches inside it. A part that changes is written again with only the escapes JSON needs, so that the rest of it still matches.
 - It is one level. JSON in a string of that JSON is transformed as it is written. To go on would let a few KB of upstream text grow without bound, because a changed string is encoded again at every level around it, and each can double it.
 
 Cutting. A cut inside a secret leaves a part that the transform does not find, so a text is transformed before it is cut. `FitString` and the truncation marker do that. A server that cuts a text itself calls `f.Transform(s)` on the whole text first and works on what it returns: before it splits a log into lines for `Fit`, before it calls `FitCount` with a `build` that cuts and an `n` that counts the text, before a fitting loop of its own, and to go on after the cut of `FitString`. `Transform` returns the text as the body holds it. It can be longer or shorter than `s`, and `cutBytes` counts its bytes and not those of `s`.
@@ -104,7 +104,8 @@ What the transform does not see:
 - Numbers, booleans and null.
 - A `[]byte`, which is base64 in JSON.
 - What a second level of escapes hides: JSON in a string of JSON that is itself in a string.
-- A part of a string with a backslash that is no JSON escape, such as `C:\Share`. It is transformed as it is written.
+- A secret with a double quote or a backslash in it, for example one that is JSON, when another rule matches in the same part of the string and that part has an escape. What that rule leaves of the secret stays.
+- The end of a secret in plain text that holds what reads as a line break, such as `ab\ncd`, when a pattern ends at white space.
 - What a fence without the transform has cut. The prefix of its truncation marker can end in a part of a secret.
 - Text that this fence does not make: the reason of a refusal, a bare `*jsonrpc.Error`, a block that is not text, a successful result made without the transform, and the message of a failed request that is not a tools/call when the middleware of another fence made it first. The middleware does not change the text of a successful result.
 
