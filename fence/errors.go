@@ -6,8 +6,8 @@ import (
 )
 
 var (
-	// ErrInvalidSource is returned by [New] for a source name that is empty or
-	// holds anything but ASCII letters, digits and hyphens.
+	// ErrInvalidSource is returned by [New] for a source name that is not 1 to 64
+	// ASCII letters, digits and hyphens.
 	ErrInvalidSource = errors.New("fence: invalid source")
 	// ErrInvalidNote is returned by [New] for a note that is not one line of
 	// valid, tag-free text.

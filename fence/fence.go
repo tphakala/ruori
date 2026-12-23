@@ -61,6 +61,11 @@ const (
 	// DefaultMaxBytes is the body limit of a Fence made by [New].
 	DefaultMaxBytes = 256 << 10
 
+	// maxSourceLen is the longest source name. The name is in the note and the
+	// opening tag, outside the body and its limit, also in a fence that upstream
+	// text imitates.
+	maxSourceLen = 64
+
 	// minMaxBytes is the smallest nonzero limit [Fence.WithMaxBytes] accepts.
 	// It leaves room for the truncation marker, which is under 100 bytes
 	// before its prefix.
@@ -91,9 +96,8 @@ type Fence struct {
 	transform func(string) string // nil for none
 }
 
-// New returns a Fence for source, which must be ASCII letters, digits and
-// hyphens and not empty ([ErrInvalidSource]). An empty note selects the
-// default note; otherwise the note must be valid UTF-8, not only whitespace,
+// New returns a Fence for source, which must be 1 to 64 ASCII letters, digits
+// and hyphens ([ErrInvalidSource]). An empty note selects the default note; otherwise the note must be valid UTF-8, not only whitespace,
 // and hold no control rune, U+2028, U+2029, "<" or ">" ([ErrInvalidNote]), so
 // it is always one line and cannot hold a tag. The body limit is
 // [DefaultMaxBytes]; see [Fence.WithMaxBytes].
@@ -133,7 +137,7 @@ func MustNew(source, note string) *Fence {
 }
 
 func validSource(s string) bool {
-	if s == "" {
+	if s == "" || len(s) > maxSourceLen {
 		return false
 	}
 	for _, r := range s {
@@ -203,7 +207,7 @@ func (f *Fence) marshalBody(v any) ([]byte, error) {
 // the fence.
 func (f *Fence) finish(b []byte) []byte {
 	if f.transform != nil {
-		b = jsonstr.Map(b, f.transform)
+		b = jsonstr.Map(b, f.Transform)
 	}
 	return escape.JSON(b)
 }
@@ -354,15 +358,17 @@ func (f *Fence) WithMaxBytes(n int) *Fence {
 // [Fence.Middleware] of the copy fences, and there also to the body of a block
 // in an error result that is a fence already. It does not apply to the server's
 // own text, such as the reason of a refusal, nor to a successful result that
-// was made without this copy.
+// was made without this copy. Use the copy for every result: what a fence
+// without the transform has cut, in a truncation marker for example, can end in
+// a part of a secret that fn does not find.
 //
-// Numbers, booleans and null do not reach fn. A []byte reaches it as base64,
-// and a string that holds JSON, as a field with the ",string" option does, with
-// the escapes of that JSON.
+// Numbers, booleans and null do not reach fn, and a []byte reaches it as base64.
+// [Fence.Transform] says what happens to JSON inside a string, and what a server
+// that cuts a text itself has to do.
 //
-// fn must be idempotent, because one text can pass through it more than once,
-// and safe for concurrent use. WithTransform panics on a nil fn and on a nil or
-// zero-value Fence.
+// fn must be idempotent, together with a transform that f has, because one text
+// can pass through it more than once. It must be safe for concurrent use.
+// WithTransform panics on a nil fn and on a nil or zero-value Fence.
 func (f *Fence) WithTransform(fn func(string) string) *Fence {
 	f.mustInit()
 	if fn == nil {
@@ -374,6 +380,40 @@ func (f *Fence) WithTransform(fn func(string) string) *Fence {
 		g.transform = func(s string) string { return fn(first(s)) }
 	}
 	return &g
+}
+
+// Transform returns s as a body of f holds it: passed through the transform of
+// f, with U+FFFD for each invalid byte. Without a transform it returns s.
+//
+// The fence does this itself for every text. A server needs it when it cuts a
+// text, because a cut inside a secret leaves a part that the transform does not
+// find. So call it on the whole text before you split that into items for
+// [Fence.Fit], cut it in the build function of [Fence.FitCount], or go on after
+// the cut of [Fence.FitString], whose cutBytes counts the bytes of this string.
+//
+// A string can be JSON itself, or end like a fence, with a line of JSON and the
+// closing tag. The strings in that JSON are transformed first, so that its
+// escapes hide nothing. JSON in another place of a string is transformed as it
+// is written.
+//
+// Transform panics on a nil or zero-value Fence.
+func (f *Fence) Transform(s string) string {
+	f.mustInit()
+	if f.transform == nil {
+		return s
+	}
+	if !utf8.ValidString(s) {
+		s = string([]rune(s)) // as json.Marshal reads s: each invalid byte is U+FFFD
+	}
+	head, body, tail := "", s, ""
+	if fenced, ok := strings.CutSuffix(s, "\n"+closeTag); ok {
+		i := strings.LastIndexByte(fenced, '\n') + 1
+		head, body, tail = fenced[:i], fenced[i:], s[len(fenced):]
+	}
+	if strings.ContainsRune(body, '"') && json.Valid([]byte(body)) {
+		s = head + string(jsonstr.Map([]byte(body), f.Transform)) + tail
+	}
+	return f.transform(s)
 }
 
 // frame puts the fence around body, which must be the output of

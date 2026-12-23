@@ -43,6 +43,9 @@ var ErrOverBudget = errors.New("fence: result is over the budget")
 // list may be smaller than a cut one; see [Fence.FitCount] for what happens
 // otherwise, and for a minimum or several lists.
 //
+// When the items are the parts of one text, such as the lines of a log, and f has
+// a transform, pass the text through [Fence.Transform] before you split it.
+//
 // It returns [ErrOverBudget] when no prefix it tried, the empty one included,
 // fits, and the [*MarshalError] when a value built from a prefix cannot be
 // marshaled, with no text. Fit panics on a nil or zero-value Fence.
@@ -74,21 +77,16 @@ func (f *Fence) Fit[T any](budget int, items []T, build func(prefix []T) any) (t
 // joined by a zero width joiner, or a flag. cutBytes counts the bytes of s, not
 // of the body.
 //
-// When f has a transform (see [Fence.WithTransform]), s is transformed before it
-// is cut, with U+FFFD for each invalid byte, so a cut cannot leave a part of a
-// secret that the transform no longer finds. Everything above then holds for the
-// transformed string: build is given a prefix of it, and cutBytes counts its
-// bytes.
+// When f has a transform (see [Fence.WithTransform]), the string that is cut is
+// the one [Fence.Transform] returns for s, so a cut cannot leave a part of a
+// secret that the transform no longer finds. Everything above then holds for
+// that string and not for s: build is given a prefix of it, and cutBytes counts
+// its bytes. To go on after the cut, call Transform once, and pass and cut what
+// it returned.
 //
 // FitString panics on a nil or zero-value Fence.
 func (f *Fence) FitString(budget int, s string, build func(cut string, cutBytes int) any) (text string, cutBytes int, err error) {
-	f.mustInit()
-	if f.transform != nil {
-		if !utf8.ValidString(s) {
-			s = string([]rune(s)) // as json.Marshal reads s: each invalid byte is U+FFFD
-		}
-		s = f.transform(s)
-	}
+	s = f.Transform(s)
 	candidate := func(k int) any {
 		if k == len(s) {
 			return build(s, 0)
@@ -134,8 +132,8 @@ func (f *Fence) FitString(budget int, s string, build func(cut string, cutBytes 
 // negative n.
 //
 // A transform (see [Fence.WithTransform]) sees what build returns. When build
-// cuts a string, apply the transform's function to the whole string first, or
-// the cut can leave a part of a secret that it no longer finds.
+// cuts a string, pass the whole string through [Fence.Transform] first, or the
+// cut can leave a part of a secret that the transform no longer finds.
 func (f *Fence) FitCount(budget, least, n int, build func(k int) any) (text string, k int, err error) {
 	f.mustInit()
 	if n < 0 {

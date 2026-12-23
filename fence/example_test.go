@@ -252,7 +252,9 @@ func ExampleFence_FitCount_lists() {
 // a marker in the text.
 func ExampleFence_FitCount_runes() {
 	data := fence.MustNew("inventory", "")
-	runes := []rune(strings.Repeat("Räkki 4, hylly 2. ", 20))
+	// The whole text goes through the transform of the fence, if it has one,
+	// before the cut.
+	runes := []rune(data.Transform(strings.Repeat("Räkki 4, hylly 2. ", 20)))
 	type field struct {
 		Description string `json:"description"`
 		KeptRunes   int    `json:"kept_runes"`

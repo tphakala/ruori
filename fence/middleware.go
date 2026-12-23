@@ -322,8 +322,6 @@ func (f *Fence) errorResult(res *mcp.CallToolResult) *mcp.CallToolResult {
 // fencedText returns s inside the fence. A text that is a fence already keeps
 // its note and tags, and its body goes through the transform of f: another fence,
 // or upstream text that imitates one, can hold what the transform replaces.
-// Fencing such a text again would not do, because the transform would then see
-// the body with its JSON escapes.
 func (f *Fence) fencedText(s string) string {
 	if !f.isFenced(s) {
 		return f.Text(s)

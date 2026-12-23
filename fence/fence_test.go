@@ -124,6 +124,8 @@ func TestNewValidatesSource(t *testing.T) {
 		{"solidserver", true},
 		{"centre-on-2", true},
 		{"A9", true},
+		{strings.Repeat("a", 64), true},
+		{strings.Repeat("a", 65), false},
 		{"", false},
 		{"a b", false},
 		{`a"b`, false},
