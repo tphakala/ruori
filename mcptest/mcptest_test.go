@@ -75,6 +75,21 @@ func TestConnectCallsTools(t *testing.T) {
 	}
 }
 
+func TestConnectClientUsesTheClientAndTheOptions(t *testing.T) {
+	const version = "2025-11-25"
+	client := mcp.NewClient(&mcp.Implementation{Name: "own-client", Version: "v0"}, nil)
+	s := serverWith(0, &mcp.Tool{Name: "echo"})
+	cs := mcptest.ConnectClient(t, s, client, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	if got := cs.InitializeResult().ProtocolVersion; got != version {
+		t.Errorf("protocol version = %q, want %q", got, version)
+	}
+	for ss := range s.Sessions() {
+		if got := ss.InitializeParams().ClientInfo.Name; got != "own-client" {
+			t.Errorf("client name = %q, want own-client", got)
+		}
+	}
+}
+
 // recorder collects Errorf calls and delegates everything else to the real test.
 type recorder struct {
 	testing.TB
