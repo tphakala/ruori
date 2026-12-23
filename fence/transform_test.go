@@ -80,15 +80,17 @@ func TestTransform(t *testing.T) {
 	if got := plain.Transform("\xff"); got != "\xff" {
 		t.Errorf("without a transform: %q, want the text as it is", got)
 	}
-	// The string as a whole comes first, so a secret that is JSON is found although
-	// another rule matches inside it. What that replaces can leave text that is no
-	// JSON any more, and the strings in it still count.
-	const key = `{"user":"svc","dir":"D:\\svc"}`
-	rules := strings.NewReplacer(key, "[key]", "svc", "[user]", "4711", "[PIN]", secret, "[R]")
-	several := plain.WithTransform(rules.Replace)
+	// With several rules: a secret that is JSON is found although another rule
+	// matches inside it, a pattern does not stop at an escape and leave the rest of
+	// a secret, and what one rule replaces does not keep another from the strings.
+	const key = `{"user":"svc"}`
+	exact := strings.NewReplacer(key, "[key]", "svc", "[user]", "4711", "[PIN]", secret, "[R]")
+	token := regexp.MustCompile(`tok_[a-z/]+`)
+	several := plain.WithTransform(func(s string) string { return token.ReplaceAllString(exact.Replace(s), "[token]") })
 	for in, want := range map[string]string{
 		key:                                    "[key]",
 		`{"pin":4711,"password":"p\u003c\"w"}`: `{"pin":[PIN],"password":"[R]"}`,
+		`{"a":"tok_ab\/cd","b":"tok_\u0061b"}`: `{"a":"[token]","b":"[token]"}`,
 	} {
 		if got := several.Transform(in); got != want {
 			t.Errorf("Transform(%q) = %q, want %q", in, got, want)
