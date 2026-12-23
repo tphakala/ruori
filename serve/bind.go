@@ -7,13 +7,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
-const (
-	errRefused = syscall.ECONNREFUSED
-	socketMode = 0o600
-)
+const socketMode = 0o600
 
 // bind listens on path with mode 0600 from the first moment the path exists. It
 // binds in a directory only this user can enter and renames the socket, because

@@ -83,6 +83,20 @@ func JSON(b []byte) []byte {
 	return out
 }
 
+// ASCII returns s with every rune above U+007F as \uXXXX, the JSON a library
+// writes that keeps its output in ASCII. s is JSON text or part of it.
+func ASCII(s string) string {
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			out = utf8.AppendRune(out, r)
+		} else {
+			out = appendEscape(out, r)
+		}
+	}
+	return string(out)
+}
+
 // appendEscape appends r as one \uXXXX escape, or two for a rune above U+FFFF.
 func appendEscape(dst []byte, r rune) []byte {
 	if r <= maxBMP {

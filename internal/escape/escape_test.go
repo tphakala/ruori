@@ -35,6 +35,15 @@ func TestJSON(t *testing.T) {
 	}
 }
 
+func TestASCII(t *testing.T) {
+	t.Parallel()
+	const in = "a \\\"b\" \x7f \u0080 \u00e4 \uffff \U00010000 \xff"
+	const want = "a \\\"b\" \x7f " + `\u0080 \u00e4 \uffff \ud800\udc00 \ufffd`
+	if got := escape.ASCII(in); got != want {
+		t.Errorf("ASCII(%q) = %q, want %q", in, got, want)
+	}
+}
+
 func TestNeeded(t *testing.T) {
 	t.Parallel()
 	// A rune that only one of the properties has, for each of them, and the ends
