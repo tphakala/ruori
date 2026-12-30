@@ -78,7 +78,9 @@ func TestConfirmTakesASchemaPointerAsItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := g.defaults.Schema() // the pointer, without an import of its package
-	schema.Properties["name"].MaxLength = new(math.MaxInt32 + 1)
+	limit := math.MaxInt32
+	limit++ // a constant would not compile where int has 32 bits
+	schema.Properties["name"].MaxLength = &limit
 
 	f, err := fence.New("test", "")
 	if err != nil {

@@ -93,8 +93,8 @@ func TestRulesFireOnProbe(t *testing.T) {
 // allow lists of the strict rules deps and deps-confirm in .golangci.yaml, and
 // checks the findings against the want annotations. A renamed list, a lax mode,
 // an allow list that lets the DSL in, or a files pattern of deps that leaves out
-// more of a policy directory than confirm.go makes an import go unreported or
-// unnamed and fails the test.
+// policy/confirm_other.go too makes an import go unreported or unnamed and fails
+// the test.
 func TestDepguardDepsRuleRejectsProbe(t *testing.T) {
 	bin, mod := lintSetup(t)
 	for _, dir := range depguardProbeDirs {
