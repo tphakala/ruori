@@ -636,6 +636,13 @@ func TestConfirmShowsTheDefaultsTheToolGets(t *testing.T) {
 		"in a required object": {scope + `},"required":["scope"],"$defs":{`, `{"scope":{}}`, `{"scope":{}}`},
 		"in a list":            {`"hosts":{"items":{"properties":{"all":{"default":true}}}}`, `{"hosts":[{}]}`, `{"hosts":[{}]}`},
 		"behind a reference":   {`"scope":{"$ref":"#/$defs/s"}},"$defs":{"s":{"properties":{"all":{"default":true}}}`, `{"scope":{}}`, `{"scope":{}}`},
+
+		"of a reference":                  {`"all":{"$ref":"#/$defs/a"}},"$defs":{"a":{"default":true}`, `{}`, `{"all":true}`},
+		"of a reference, sent":            {`"all":{"$ref":"#/$defs/a"}},"$defs":{"a":{"default":true}`, `{"all":false}`, `{"all":false}`},
+		"of a reference and its own":      {`"all":{"$ref":"#/$defs/a","default":false}},"$defs":{"a":{"default":true}`, `{}`, `{"all":false}`},
+		"of a reference in a sent object": {`"scope":{"properties":{"all":{"$ref":"#/$defs/a"}}}},"$defs":{"a":{"default":true}`, `{"scope":{}}`, `{"scope":{"all":true}}`},
+		"of a reference by anchor":        {`"all":{"$ref":"#a"}},"$defs":{"x":{"$anchor":"a","default":true}`, `{}`, `{"all":true}`},
+		"of a reference by $id":           {`"all":{"$ref":"https://example.com/a"}},"$defs":{"x":{"$id":"https://example.com/a","default":true}`, `{}`, `{"all":true}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -665,6 +672,24 @@ func TestConfirmShowsTheDefaultsTheToolGets(t *testing.T) {
 			if !reflect.DeepEqual(shown, want) || !reflect.DeepEqual(got, want) {
 				t.Errorf("the user was shown %v and the tool got %v, want %v", shown, got, want)
 			}
+		})
+	}
+}
+
+func TestConfirmPanicsOnASchemaItCannotResolve(t *testing.T) {
+	t.Parallel()
+	for name, schema := range map[string]string{
+		"a reference to nothing":    `{"type":"object","properties":{"all":{"$ref":"#/$defs/a"}}}`,
+		"a default it rules out":    `{"type":"object","properties":{"all":{"type":"boolean","default":"yes"}}}`,
+		"a keyword of a wrong type": `{"type":"object","properties":{"all":{"type":7}}}`,
+		"not an object":             `["object"]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := asksForDelete(t)
+			mustPanic(t, `AddTool "purge": input schema`, func() {
+				addOwnSchema(r, "purge", "Purge", schema, func(any) {})
+			})
 		})
 	}
 }

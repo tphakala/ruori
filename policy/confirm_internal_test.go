@@ -1,9 +1,11 @@
 package policy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/tphakala/ruori/fence"
 )
 
 // Copies of one retry that arrive together must not find the question open more
@@ -61,6 +65,39 @@ func TestArgumentsThatAreNoJSONAreRefused(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), refusedNotShown) {
 		t.Errorf("the refusal is %q, want %q in it", err, refusedNotShown)
+	}
+}
+
+// go-sdk resolves a *jsonschema.Schema as it is, and a copy made through JSON can
+// differ from it: the decoder of jsonschema-go refuses this limit. A tool that
+// registers without Confirm must register with it.
+func TestConfirmTakesASchemaPointerAsItIs(t *testing.T) {
+	t.Parallel()
+	var g gate
+	if err := g.setSchema(nil, json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	schema := g.defaults.Schema() // the pointer, without an import of its package
+	limit := math.MaxInt32
+	limit++ // a constant would not compile where int has 32 bits
+	schema.Properties["name"].MaxLength = &limit
+
+	f, err := fence.New("test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, confirm := range map[string][]Class{"asked": {Delete}, "not asked": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, err := NewRegistrar(&Policy{Classes: []Class{Delete}, Confirm: confirm}, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool := &mcp.Tool{Name: "purge", Annotations: AnnotateDelete("Purge"), InputSchema: schema}
+			AddTool(r, Delete, tool, func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, any, error) {
+				return nil, nil, nil
+			})
+		})
 	}
 }
 

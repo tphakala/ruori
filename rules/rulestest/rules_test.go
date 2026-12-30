@@ -32,9 +32,9 @@ const requiredEnv = "GOLANGCI_LINT_REQUIRED"
 // lints it.
 const probeDir = "testdata/probe"
 
-// depguardProbeDir is the package that imports a module outside the allow
-// list of the strict depguard rule, relative to the rules module root.
-const depguardProbeDir = "testdata/depguard"
+// depguardProbeDirs are the packages that import a module outside the allow
+// lists of the strict depguard rules, relative to the rules module root.
+var depguardProbeDirs = []string{"testdata/depguard", "testdata/policy"}
 
 // rulesNotProbed lists matchers that cannot be exercised from the probe with a
 // written reason. Keep it short.
@@ -89,15 +89,20 @@ func TestRulesFireOnProbe(t *testing.T) {
 }
 
 // TestDepguardDepsRuleRejectsProbe runs golangci-lint with only depguard
-// enabled over a package that imports the ruleguard DSL, a module outside the
-// allow list of the strict deps rule in .golangci.yaml, and checks the finding
-// against the want annotation. A renamed list, a lax mode, a narrowed files
-// pattern or a widened allow list makes the import go unreported or unnamed
-// and fails the test.
+// enabled over packages that import the ruleguard DSL, a module outside the
+// allow lists of the strict rules deps and deps-confirm in .golangci.yaml, and
+// checks the findings against the want annotations. A renamed list, a lax mode,
+// an allow list that lets the DSL in, or a files pattern of deps that leaves out
+// policy/confirm_other.go too makes an import go unreported or unnamed and fails
+// the test.
 func TestDepguardDepsRuleRejectsProbe(t *testing.T) {
 	bin, mod := lintSetup(t)
-	out, _ := runLinter(t, bin, mod, "depguard", depguardProbeDir)
-	checkWants(t, parseFindings(t, out, "depguard", ""), readWants(t, filepath.Join(mod, depguardProbeDir)))
+	for _, dir := range depguardProbeDirs {
+		t.Run(dir, func(t *testing.T) {
+			out, _ := runLinter(t, bin, mod, "depguard", dir)
+			checkWants(t, parseFindings(t, out, "depguard", ""), readWants(t, filepath.Join(mod, dir)))
+		})
+	}
 }
 
 // lintSetup returns the golangci-lint binary and the rules module root, which

@@ -22,6 +22,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `fence`: a source name has at most 64 characters. `New` returns `ErrInvalidSource` for a longer one, and the middleware does not take a text with a longer name in its tag for a fence.
 - `mcptest`: `Lint` and `AssertTools` have a new rule, `open-input` (`RuleOpenInput`): an input schema has to say, with `additionalProperties` or `unevaluatedProperties`, what happens to a property it does not list, at the root and in every object below it that lists properties. When the schema says nothing, go-sdk passes the call on, and the argument is lost without an error when it is decoded into a struct. With `false`, go-sdk refuses the call for a tool added with `mcp.AddTool` or `policy.AddTool`; `true` says that the tool reads other names. "Open input objects" in docs/design/mcptest.md says which keyword and value fit a schema with branches. Schemas derived from a struct or a map pass. The one for an input of type `any` does not, so give such a tool its own `InputSchema`.
 - `go.mod` requires newer `golang.org/x` modules, all indirect: `sys` v0.51.0, `oauth2` v0.38.0, `sync` v0.25.0 and `time` v0.16.0. `sys` before v0.44.0 has GO-2026-5024, an integer overflow on Windows in a function ruori does not call.
+- `go.mod` requires `github.com/google/jsonschema-go` v0.4.4 directly. go-sdk requires the module too, so a server builds no new package. With v0.4.4, go-sdk fills in a default that the `$ref` of a property points to, for the tools without a question too.
+
+### Fixed
+
+- `policy`: the question of `Policy.Confirm` shows every default go-sdk fills in. In a server that uses jsonschema-go v0.4.4, v0.3.0 left out a default that the `$ref` of a property points to. The user could then agree to a call without seeing everything the tool got.
 
 ## [0.3.0] - 2026-12-22
 

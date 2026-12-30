@@ -77,7 +77,7 @@ A node and the subschemas reachable from it through in-place keywords form a gro
 
 Messages name the property by its JSON Pointer (RFC 6901) from the schema root, for example `/properties/filter/items/properties/name` or `/$defs/Address/properties/street`. A `~` in a key is written `~0` and a `/` is written `~1`, so the pointer is unambiguous for any property name, definition name or `patternProperties` pattern. `SchemaProperties(schema, depth)` yields the same property locations with their pointers in a fixed order: for each group, its members' properties (members in walk order, properties sorted by name), then the groups below it. It does not say which ones need a description.
 
-Schemas go-sdk generates from Go types inline shared types, so their properties sit only under `properties`, `items` and `additionalProperties` (jsonschema-go v0.4.3, the version go-sdk v1.9.1 requires). The other keywords come from hand-written schemas and from tools other servers list.
+Schemas go-sdk generates from Go types inline shared types, so their properties sit only under `properties`, `items` and `additionalProperties` (jsonschema-go v0.4.4). The other keywords come from hand-written schemas and from tools other servers list.
 
 ## Open input objects
 
