@@ -41,7 +41,7 @@ Not shared: tool definitions, domain-specific object scopes (spaces, zones, host
 - v0.1.0: `policy`, `fence`, `mcptest`.
 - v0.2.0: `policy` call hooks and two more annotation presets; `fence.RefuseWith`, `Fit`, `FitString` and `Inspectable`; `mcptest.AssertGolden` and a schema walk over every subschema keyword; go-sdk v1.9.1 required.
 - v0.3.0: `serve`, `envconfig`; `policy` gains opt-in per-class confirmation for exposed destructive tools (MCP elicitation; a client that cannot show the question is refused), `HandlerError`, and annotation hints that a custom class can require; `fence.FitCount`.
-- v0.4.0: `redact`, `doctor`; `fence` gains `WithTransform` and `Transform`, so `redact` plugs into the fence, and `Fit` and `FitString` become its methods.
+- v0.4.0: `redact`, `doctor`; `fence` gains `WithTransform` and `Transform`, so `redact` plugs into the fence, and `Fit` and `FitString` become its methods; `mcptest` gains `ConnectClient` and the rule `open-input`; the question of `Policy.Confirm` shows every default go-sdk fills in, with jsonschema-go as a direct requirement.
 - v0.5.0: `httpretry`.
 
 Each package gets a short design note, reviewed before its code is written. It starts from the best existing implementation among the servers above: for `policy`, centreon-mcp-go's single registration choke point, combined with panos-mcp-go's registration-time hiding and the access-scope designs in solidserver-mcp#79 and centreon-mcp-go#136; for `fence`, solidserver-mcp's fence, taking centreon-mcp-go's choice to emit no `structuredContent`; and for `serve` and `httpretry`, solidserver-mcp's unix transport and retry transport.
