@@ -314,7 +314,7 @@ centreon-mcp-go: it defines `operate`, `apply` and `admin` with `policy.Custom` 
 - The question shows the values of the arguments to the client, a password included, and also what a hook added to them.
 - The escaping covers control, format and direction characters and the letters that draw as nothing. Letters that look alike, spaces of other widths and right-to-left letters stay as they are.
 - A call whose question would be longer than 16 KiB cannot be confirmed. Below that, the lines above an argument can still push it out of view, so the first line says how many there are.
-- A yes counts for the arguments. What the tool makes of them is up to the tool, in the type of its input too: one that reads the clock while it decodes does so when the tool runs.
+- A yes counts for the arguments. What the tool makes of them is up to the tool, in the type of its input too: one that reads the clock while it decodes does so when the tool runs, and an `any` rounds a whole number above 2^53 to a `float64`, while the question shows the number the client sent.
 - A confirmed tool that reports it is busy in its first round is asked about again each time the client repeats the call.
 - A client that sends a call again because the answer got lost gets a new question, although the tool has run.
 - The question counts as one of the 10 rounds the SDK allows for a call (go-sdk v1.9.1 `mcp/mrtr.go:17`).

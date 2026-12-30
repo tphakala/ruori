@@ -84,7 +84,7 @@ type gate struct {
 // confirmed panics on a schema it cannot resolve, as [mcp.AddTool] does.
 func confirmed[In, Out any](t *mcp.Tool, schema json.RawMessage, qs *questions, h mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
 	g := &gate{tool: t.Name, title: cmp.Or(t.Title, t.Annotations.Title), questions: qs}
-	if err := g.setSchema(schema); err != nil {
+	if err := g.setSchema(t.InputSchema, schema); err != nil {
 		panic(fmt.Sprintf("policy: AddTool %q: input schema: %v", t.Name, err))
 	}
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
@@ -108,18 +108,21 @@ func confirmed[In, Out any](t *mcp.Tool, schema json.RawMessage, qs *questions, 
 	}
 }
 
-// setSchema gives g the input schema of its tool, from the JSON of it. A schema
-// the SDK derives, which is null here, has no defaults.
-func (g *gate) setSchema(schema json.RawMessage) error {
+// setSchema gives g the input schema of its tool; schema is the JSON of input.
+// When the SDK derives the schema, input is nil and there are no defaults.
+func (g *gate) setSchema(input any, schema json.RawMessage) error {
 	if err := json.Unmarshal(schema, &g.schema); err != nil || g.schema == nil {
 		return err
 	}
-	var s jsonschema.Schema
-	if err := json.Unmarshal(schema, &s); err != nil {
-		return err
+	// From here on as the SDK does it (go-sdk v1.9.1 mcp/server.go:574-593): only
+	// a schema of another type goes through JSON.
+	s, ok := input.(*jsonschema.Schema)
+	if !ok {
+		if err := json.Unmarshal(schema, &s); err != nil {
+			return err
+		}
 	}
 	var err error
-	// The options are those of the SDK (go-sdk v1.9.1 mcp/server.go:593).
 	g.defaults, err = s.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
 	return err
 }

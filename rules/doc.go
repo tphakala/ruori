@@ -18,9 +18,10 @@
 // be matched by a finding and every finding by a want. A second test checks
 // that every matcher function in this package has a `// rule: Name` section in
 // the probe, so a new matcher without a probe fails the suite. A third test
-// runs golangci-lint (depguard only) over rules/testdata/depguard, which
-// imports a module outside the allow list of the strict deps rule, and checks
-// that the rule reports it. The tests run from rules/ and need no go.work. The
+// runs golangci-lint (depguard only) over rules/testdata/depguard and
+// rules/testdata/policy, which import a module outside the allow lists of the
+// strict rules deps and deps-confirm, and checks that the rule for each file
+// reports it. The tests run from rules/ and need no go.work. The
 // golangci-lint ones need the binary; they skip when it is absent unless
 // GOLANGCI_LINT_REQUIRED is set, which CI does.
 //
