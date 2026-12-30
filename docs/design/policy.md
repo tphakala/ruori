@@ -227,7 +227,7 @@ Here the client sent `"scope": {}`, and the tool's schema has a default for `all
 
 Names and values are compact JSON, escaped by the rule of the fence's body. So a value stays on its line, zero-width characters, direction controls and letters that draw as nothing show, and `<` is `\u003c`, which keeps a value from starting an HTML comment that hides the lines after it. Nothing is cut, because a yes would then count for something the user was not shown. A question over 16 KiB is not asked, and the call is refused.
 
-The gate works on the JSON of the call and never reads the handler's input, so no code of the tool runs for it. The SDK does not hand out the arguments with the defaults, so the gate fills them in by the same rule (jsonschema-go v0.4.3 `jsonschema/validate.go:706-803`). A test compares the question with what the SDK gives the handler.
+The gate works on the JSON of the call and never reads the handler's input, so no code of the tool runs for it. The SDK does not hand out the arguments with the defaults, so the gate fills them in with the call the SDK makes, `ApplyDefaults` of jsonschema-go (go-sdk v1.9.1 `mcp/tool.go:125`). A build has one version of that module, so both follow the same rule. A test compares the question with what the SDK gives the handler.
 
 The answer. Only `accept` with `confirm` set to true is a yes. The SDK does not check an accept without content (go-sdk v1.9.1 `mcp/server.go:2014`), and a client that accepts by itself may send one. That, a decline and a closed question are refusals, each with a text of its own. A refusal is a `fence.Refuse` text with the tool and the reason, and never an argument, because the text is the server's voice. It matches `ErrNotConfirmed` and carries no `HandlerError`. When the answer is missing, the user is asked again.
 
@@ -243,6 +243,7 @@ Rejected:
 - A form without a field. An accept would be the only sign of a yes.
 - Reading the handler's input, to show it or to compare it when the answer comes. Methods of its type would run before the user has agreed, and a panic in one stops the server. `omitempty` leaves out a default of false. A type that reads the clock, or writes a set in random order, gives another input each time.
 - Keeping the decoded input for the run. The rounds of a tool would share it, so a handler that changes its input in place would get its own changes back, and a full table could hold a gigabyte.
+- A copy of the rule for defaults. ruori v0.3.0 had one, and jsonschema-go v0.4.4 changed the rule: it also applies a default that the `$ref` of a property points to. With that version the question left out an argument the tool got.
 - A long value cut to its first bytes and its length. In a list of names to delete, the ones that matter could be in the rest.
 - A signed state without a table. A yes that works once needs the table anyway.
 

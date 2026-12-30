@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tphakala/ruori/fence"
@@ -70,8 +71,9 @@ const (
 // works on the JSON of a call, so no code of the tool runs for it.
 type gate struct {
 	tool      string
-	title     string          // may be empty
-	schema    json.RawMessage // the input schema, or null for one the SDK derives
+	title     string               // may be empty
+	schema    map[string]any       // the input schema, or nil for one the SDK derives
+	defaults  *jsonschema.Resolved // the same schema, for fill
 	questions *questions
 }
 
@@ -79,8 +81,12 @@ type gate struct {
 // the user agreed to, and once for each yes. It goes around the handler
 // markFailures returned, so a refusal is not marked as a failure of the handler.
 // The annotations of t are not nil, and schema is the JSON of its input schema.
+// confirmed panics on a schema it cannot resolve, as [mcp.AddTool] does.
 func confirmed[In, Out any](t *mcp.Tool, schema json.RawMessage, qs *questions, h mcp.ToolHandlerFor[In, Out]) mcp.ToolHandlerFor[In, Out] {
-	g := &gate{tool: t.Name, title: cmp.Or(t.Title, t.Annotations.Title), schema: schema, questions: qs}
+	g := &gate{tool: t.Name, title: cmp.Or(t.Title, t.Annotations.Title), questions: qs}
+	if err := g.setSchema(schema); err != nil {
+		panic(fmt.Sprintf("policy: AddTool %q: input schema: %v", t.Name, err))
+	}
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var none Out
 		setAsking(ctx, nil)
@@ -100,6 +106,22 @@ func confirmed[In, Out any](t *mcp.Tool, schema json.RawMessage, qs *questions, 
 		res, err = g.keepOpen(res, c, q)
 		return res, out, err
 	}
+}
+
+// setSchema gives g the input schema of its tool, from the JSON of it. A schema
+// the SDK derives, which is null here, has no defaults.
+func (g *gate) setSchema(schema json.RawMessage) error {
+	if err := json.Unmarshal(schema, &g.schema); err != nil || g.schema == nil {
+		return err
+	}
+	var s jsonschema.Schema
+	if err := json.Unmarshal(schema, &s); err != nil {
+		return err
+	}
+	var err error
+	// The options are those of the SDK (go-sdk v1.9.1 mcp/server.go:593).
+	g.defaults, err = s.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
+	return err
 }
 
 // call is one call of a confirmed tool.
@@ -183,11 +205,16 @@ func objection(answer *mcp.ElicitResult) string {
 	}
 }
 
-// ask returns the result that puts the question about c to the user, or the
-// refusal when the client cannot show it or it would take too long to read.
+// ask adds the defaults of the schema to the arguments of c and returns the result
+// that puts the question about c to the user. It returns a refusal when the client
+// cannot show the question, when the defaults cannot be added, and when the
+// question would take too long to read.
 func (g *gate) ask(req *mcp.CallToolRequest, c *call) (*mcp.CallToolResult, error) {
 	if !canShowForm(req.ClientCapabilities()) {
 		return nil, c.refuse(refusedNoForm, nil)
+	}
+	if err := g.fill(c.args); err != nil {
+		return nil, c.refuse(refusedNotShown, err)
 	}
 	text := g.text(c.args)
 	if len(text) > maxQuestion {
@@ -224,15 +251,11 @@ func (g *gate) keepOpen(res *mcp.CallToolResult, c *call, q *question) (*mcp.Cal
 	}
 }
 
-// text returns the question about args, after it has added the defaults to them:
-// the tool and the number of arguments, then a line for each. The arguments the
-// tool may ignore come last, and otherwise the short lines first, so that a client
-// that shows only the top shows as many as it can.
+// text returns the question about args: the tool and the number of arguments, then
+// a line for each. The arguments the tool may ignore come last, and otherwise the
+// short lines first, so that a client that shows only the top shows as many as it
+// can.
 func (g *gate) text(args map[string]any) string {
-	var schema map[string]any
-	_ = json.Unmarshal(g.schema, &schema) // a copy, because fill puts parts of it into args
-	fill(args, schema)
-
 	head := g.tool
 	if g.title != "" {
 		head += " (" + shown(g.title) + ")"
@@ -240,7 +263,7 @@ func (g *gate) text(args map[string]any) string {
 	lines := make([]string, 0, len(args))
 	for name, arg := range args {
 		line := shown(name) + ": " + shown(arg)
-		if !named(map[string]any{name: arg}, schema) {
+		if !named(map[string]any{name: arg}, g.schema) {
 			line += mayIgnore
 		}
 		lines = append(lines, line)
@@ -264,47 +287,15 @@ func (g *gate) text(args map[string]any) string {
 	}
 }
 
-// fill adds to args the defaults the SDK adds before it decodes them for the
-// handler. The SDK does not hand those out, so this follows the rule it uses
-// (jsonschema-go v0.4.3 jsonschema/validate.go:706-803).
-func fill(args, schema map[string]any) {
-	properties, _ := schema["properties"].(map[string]any)
-	required, _ := schema["required"].([]any)
-	for name, p := range properties {
-		if slices.Contains(required, any(name)) {
-			continue
-		}
-		property, _ := p.(map[string]any)
-		value, ok := args[name]
-		if !ok {
-			value, ok = property["default"]
-		}
-		if !ok && hasDefault(property) {
-			value, ok = map[string]any{}, true
-		}
-		if !ok {
-			continue
-		}
-		if object, isObject := value.(map[string]any); isObject {
-			fill(object, property)
-		}
-		args[name] = value
+// fill adds to args the defaults of the input schema, as the SDK does before it
+// decodes them for the handler (go-sdk v1.9.1 mcp/tool.go:125). The SDK does not
+// hand the result out, so fill makes the same call.
+func (g *gate) fill(args map[string]any) error {
+	if g.defaults == nil {
+		return nil
 	}
-}
-
-// hasDefault reports whether schema or a property in it, at any depth, has a
-// default.
-func hasDefault(schema map[string]any) bool {
-	if _, ok := schema["default"]; ok {
-		return true
-	}
-	properties, _ := schema["properties"].(map[string]any)
-	for _, p := range properties {
-		if property, _ := p.(map[string]any); hasDefault(property) {
-			return true
-		}
-	}
-	return false
+	var v any = args
+	return g.defaults.ApplyDefaults(&v)
 }
 
 // named reports whether schema names every property in v, at any depth, going by

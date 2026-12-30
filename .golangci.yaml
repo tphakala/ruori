@@ -129,8 +129,21 @@ linters:
           list-mode: strict
           files:
             - "$all"
+            - "!**/policy/confirm.go"
           allow:
             - $gostd
+            - github.com/modelcontextprotocol/go-sdk
+            - github.com/tphakala/ruori
+        deps-confirm:
+          # The one exception, recorded in docs/plan.md: the question of
+          # Policy.Confirm fills in the defaults of a schema with the call
+          # go-sdk makes.
+          list-mode: strict
+          files:
+            - "**/policy/confirm.go"
+          allow:
+            - $gostd
+            - github.com/google/jsonschema-go/jsonschema
             - github.com/modelcontextprotocol/go-sdk
             - github.com/tphakala/ruori
     dupl:
